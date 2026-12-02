@@ -8,8 +8,8 @@
           tokenEnv: GITHUB_TOKEN
         - host: https://gitee.com/c332030
           tokenEnv: GITEE_TOKEN
-        - host: https://cnb.build/c332030
-          tokenEnv: CNB_BUILD_TOKEN
+        #- host: https://cnb.build/c332030
+        #  tokenEnv: CNB_BUILD_TOKEN
       ENSURE_REPOSITORY: 'true'
     imports:
       # 从密钥仓库导入 DESTINATIONS 中声明的 token 变量
