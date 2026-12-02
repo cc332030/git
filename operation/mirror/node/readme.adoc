@@ -10,29 +10,22 @@
 
 1. 当前仓库含 `operation/mirror/node/mirror.js` 时直接本地执行（`cnb/mirror.yml` 的 `mirror` 阶段）。
 2. 跨仓库 `include`（当前仓库无 mirror 源码）时，从 `MIRROR_SOURCE_ARCHIVE_URL` 下载完整源码包，解压后执行其中的 `mirror.js`，所有相对 `require` 都落在同一目录树的真实文件上。
-3. 源码包下载失败才回退到 `MIRROR_MODULE_BASE_URL` 指向的单文件远程脚本（依赖远程模块加载器，仅作兜底）。
 
-单文件远程执行走 `curl ... | node` 的 stdin 模式：入口守卫会识别 `[stdin]`，脚本能真正执行；本地 `node mirror.js` 也会执行，而测试 `require` 本文件不会自动触发同步。模块根地址由 `MIRROR_MODULE_BASE_URL` 指定，默认指向 `cc332030/git` 的 master raw 目录。
+入口是普通本地脚本：本地 `node mirror.js` 会执行，测试 `require` 本文件不会自动触发同步。跨仓库场景只有「本地脚本」和「下载源码包执行」两条路径，没有单文件 stdin 兜底，也没有远程模块加载器。
 
 [source,shell script]
 ----
 # 本仓库内：直接执行模块化脚本
 node operation/mirror/node/mirror.js
-
-# 手动单文件远程执行（兜底）：入口会识别 stdin，并从 MIRROR_MODULE_BASE_URL 下载 lib/ 下的模块
-MIRROR_MODULE_BASE_URL=https://example.com/cc332030/git/raw/master/operation/mirror/node/ \
-  curl -sL https://example.com/cc332030/git/raw/master/operation/mirror/node/mirror.js | node
 ----
 
-在 `cnb/mirror.yml` 的流水线里，上述三级加载由 `mirror` 阶段自动完成；自建/镜像地址可在流水线环境变量里覆盖：
+在 `cnb/mirror.yml` 的流水线里，上述两级加载由 `mirror` 阶段自动完成；自建/镜像地址可在流水线环境变量里覆盖：
 
 [source,yaml]
 ----
 env:
   # 跨仓库时下载的完整源码包地址（含 operation/mirror/node 目录树）
   MIRROR_SOURCE_ARCHIVE_URL: https://example.com/cc332030/git/archive/master.tar.gz
-  # 源码包不可用时的单文件脚本模块根路径
-  MIRROR_MODULE_BASE_URL: https://example.com/cc332030/git/raw/master/operation/mirror/node/
 ----
 
 `check-env` 阶段完全自包含，直接内联解析 `DESTINATIONS`、不 require 仓库里的 JS，因此被 `include` 的仓库无需包含 mirror 源码也能通过前置校验。
@@ -99,8 +92,8 @@ owner/repository 的优先级：目标里的显式值 → 目标里的 `ownerEnv
 == 跨仓库引用
 
 - 被 `include` 的仓库无需包含 mirror JS 源码：`mirror` 阶段会从 `MIRROR_SOURCE_ARCHIVE_URL`（默认 `cc332030/git` master 源码包）下载完整目录树，再执行其中的 `mirror.js`，所有相对 `require` 均落在真实本地文件上。
-- 源码包下载失败时回退到 `MIRROR_MODULE_BASE_URL` 指向的单文件脚本；该路径依赖远程模块加载器，仅作为兜底。
-- `MIRROR_SOURCE_ARCHIVE_URL` 和 `MIRROR_MODULE_BASE_URL` 都必须是可匿名读取的 HTTPS 地址。
+- 源码包下载或解压失败直接报错退出，不再回退单文件脚本。
+- `MIRROR_SOURCE_ARCHIVE_URL` 必须是可匿名读取的 HTTPS 地址。
 
 == 其它环境变量
 

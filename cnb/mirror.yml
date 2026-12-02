@@ -76,9 +76,8 @@
       - name: mirror
         script: |
           # 同步范围 = 当前分支 + tags，由脚本自动识别 CNB_BRANCH/HEAD
-          # 加载顺序：本地脚本 → 完整源码包解压执行 → 单文件 stdin 兜底。
-          # 源码包让 mirror.js 的相对 require 全部落在真实文件上；仅当它不可用时才回退 stdin，
-          # 入口守卫已兼容 [stdin]，脚本会真正执行而不是静默退出。
+          # 两级加载：本地脚本优先；无本地脚本时下载完整源码包解压执行。
+          # 源码包让 mirror.js 的相对 require 全部落在真实文件上，跨仓库 include 零兼容层。
           # imports 注入的环境变量会直接传入脚本，无需重复导出
           if [ -f "operation/mirror/node/mirror.js" ]; then
             echo "use local script: operation/mirror/node/mirror.js"
@@ -90,22 +89,12 @@
           trap 'rm -rf "$tmp_dir"' EXIT
           archive_url="${MIRROR_SOURCE_ARCHIVE_URL:-https://codeload.github.com/cc332030/git/tar.gz/refs/heads/master}"
           echo "use remote archive: $archive_url"
-          if curl -fsSL "$archive_url" -o "$tmp_dir/mirror-src.tar.gz"; then
-            if tar -xzf "$tmp_dir/mirror-src.tar.gz" -C "$tmp_dir"; then
-              mirror_entry=$(find "$tmp_dir" -type f -path '*/operation/mirror/node/mirror.js' | head -n 1)
-              if [ -n "$mirror_entry" ]; then
-                echo "use archive script: $mirror_entry"
-                node "$mirror_entry"
-                exit $?
-              fi
-            fi
-          fi
-
-          # 单文件 stdin 兜底：入口识别 [stdin] 并真正执行，模块从 module_base 加载
-          echo "archive load failed, fallback to single-file remote script"
-          module_base="${MIRROR_MODULE_BASE_URL:-https://github.com/cc332030/git/raw/master/operation/mirror/node/}"
-          curl -fsSL "${module_base%/}/mirror.js" -o "$tmp_dir/mirror.js" || exit 1
-          cat "$tmp_dir/mirror.js" | node
+          curl -fsSL "$archive_url" -o "$tmp_dir/mirror-src.tar.gz" || exit 1
+          tar -xzf "$tmp_dir/mirror-src.tar.gz" -C "$tmp_dir" || exit 1
+          mirror_entry=$(find "$tmp_dir" -type f -path '*/operation/mirror/node/mirror.js' | head -n 1)
+          [ -n "$mirror_entry" ] || { echo "mirror.js not found in archive" >&2; exit 1; }
+          echo "use archive script: $mirror_entry"
+          node "$mirror_entry"
 
 "(main|master|dev)":
   push:
