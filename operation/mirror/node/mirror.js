@@ -1,67 +1,19 @@
 #!/usr/bin/env node
 
-// 既支持本仓库 node operation/mirror/node/mirror.js，也支持 curl ... | node。
-// stdin 执行时 __filename 可能是 [stdin]，此时从模块根地址加载模块。
-const MODULE_BASE_URL = process.env.MIRROR_MODULE_BASE_URL ||
-  'https://github.com/cc332030/git/raw/master/operation/mirror/node/'
-const localEntry = typeof __filename === 'string' && __filename.endsWith('mirror.js') && !__filename.includes('[stdin]')
-let loadRemote
-
-async function loadRemoteFromUrl(url) {
-  const Module = require('node:module')
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`HTTP ${response.status} loading ${url}`)
-  const code = await response.text()
-  const m = new Module(url)
-  m.filename = url
-  m.paths = Module._nodeModulePaths('/')
-  m._compile(code, url)
-  return m.exports
-}
-
-async function initLoader() {
-  if (localEntry) {
-    loadRemote = require('./lib/runtime/remote-loader').loadRemote
-    return
-  }
-  const { loadRemote: remote } = await loadRemoteFromUrl(
-    `${MODULE_BASE_URL.replace(/\/$/, '')}/lib/runtime/remote-loader.js`
-  )
-  loadRemote = remote
-}
-
-async function loadDeps() {
-  await initLoader()
-
-  if (localEntry) {
-    const errors = require('./lib/errors')
-    return {
-      MirrorError: errors.MirrorError,
-      RepositoryNotFoundError: errors.RepositoryNotFoundError,
-      urls: require('./lib/url'),
-      request: require('./lib/http').request,
-      registry: require('./lib/registry'),
-      git: require('./lib/runtime/git').git,
-      credentials: require('./lib/runtime/credentials'),
-      hosts: require('./lib/runtime/hosts'),
-      readDestinations: require('./lib/runtime/destinations').readDestinations,
-      pushOptions: require('./lib/runtime/push-options'),
-      logError: require('./lib/runtime/logger').logError
-    }
-  }
-
-  const [errors, urls, http, registry, gitMod, credentials, hosts, destinationsMod, pushOptions, logger] = await Promise.all([
-    loadRemote('lib/errors.js'),
-    loadRemote('lib/url.js'),
-    loadRemote('lib/http.js'),
-    loadRemote('lib/registry.js'),
-    loadRemote('lib/runtime/git.js'),
-    loadRemote('lib/runtime/credentials.js'),
-    loadRemote('lib/runtime/hosts.js'),
-    loadRemote('lib/runtime/destinations.js'),
-    loadRemote('lib/runtime/push-options.js'),
-    loadRemote('lib/runtime/logger.js')
-  ])
+// 纯本地模块化入口：所有依赖通过相对 require 从同目录树加载。
+// 跨仓库 include 时由 cnb/mirror.yml 下载完整源码包、解压后执行本文件，
+// 因此相对 require 始终落在真实本地文件上，无需 stdin/远程模块加载兼容层。
+function loadDeps() {
+  const errors = require('./lib/errors')
+  const urls = require('./lib/url')
+  const http = require('./lib/http')
+  const registry = require('./lib/registry')
+  const gitMod = require('./lib/runtime/git')
+  const credentials = require('./lib/runtime/credentials')
+  const hosts = require('./lib/runtime/hosts')
+  const destinationsMod = require('./lib/runtime/destinations')
+  const pushOptions = require('./lib/runtime/push-options')
+  const logger = require('./lib/runtime/logger')
   return {
     MirrorError: errors.MirrorError,
     RepositoryNotFoundError: errors.RepositoryNotFoundError,
@@ -75,17 +27,6 @@ async function loadDeps() {
     pushOptions,
     logError: logger.logError
   }
-}
-
-// 入口守卫：本地 `node mirror.js` 与 stdin `curl ... | node` 都要真正执行；
-// stdin 下 require.main 不是本模块，需用 __filename 识别。
-// 测试 require 本文件拿 run 注入依赖时两者都不满足，不会自动执行。
-const stdinEntry = typeof __filename !== 'string' || __filename.includes('[stdin]')
-if (require.main === module || stdinEntry) {
-  loadDeps().then(deps => run(deps)).catch(error => {
-    console.error(`ERROR: ${error.message}`)
-    process.exit(1)
-  })
 }
 
 function run(deps) {
@@ -282,11 +223,14 @@ function resolveManageToken(target, env) {
   return env(manageTokenEnv) || throwEnvMissing(manageTokenEnv)
 }
 
-const finished = main().catch(error => {
-  console.error(`ERROR: ${error.message}`)
-  process.exitCode = 1
-})
-return finished
+return main()
+}
+
+if (require.main === module) {
+  run(loadDeps()).catch(error => {
+    console.error(`ERROR: ${error.message}`)
+    process.exitCode = 1
+  })
 }
 
 module.exports = { run }
