@@ -25,3 +25,14 @@ curl -sL https://github.com/cc332030/git/raw/master/script/mirror/linux/mirror-g
 ----
 curl -sL https://github.com/cc332030/git/raw/master/script/mirror/linux/push-github-https.sh | sh
 ----
+
+== mirror.js
+
+通用同步脚本已迁移到 Node.js 模块化实现，详见 `../node/readme.adoc`。
+
+[source,shell script]
+----
+node operation/mirror/node/mirror.js
+----
+
+远程兜底入口：`curl -sL https://github.com/cc332030/git/raw/master/operation/mirror/node/mirror.js | node`

@@ -1,6 +1,9 @@
 
 = mirror
 
+- `node/readme.adoc`：Node.js 通用同步脚本
+- `linux/readme.adoc`：Linux 历史脚本
+
 迁移仓库到 github，并配置同步到 gitee 的 github action
 
 == 注意事项
