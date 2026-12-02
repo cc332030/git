@@ -169,8 +169,9 @@ async function main() {
     return { ...target, owner, repository }
   })
 
-  log(`OWNER: ${targets.map(target => target.owner).join(', ')}`)
-  log(`REPOSITORY: ${targets.map(target => target.repository).join(', ')}`)
+  for (const target of targets) {
+    log(destinationUrl(target))
+  }
 
   writeCredentials(targets, env)
 

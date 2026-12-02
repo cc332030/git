@@ -86,6 +86,16 @@ async function test() {
     consoleCapture.restore()
   }
 
+  // 目标地址逐条打印完整路径，不再分别打印 OWNER / REPOSITORY。
+  assert.ok(!consoleCapture.logs.some(line => /^OWNER:/.test(line)), 'OWNER line should be removed')
+  assert.ok(!consoleCapture.logs.some(line => /^REPOSITORY:/.test(line)), 'REPOSITORY line should be removed')
+  const fullPathLines = consoleCapture.logs.filter(line => /^(https:\/\/|git@)/.test(line))
+  assert.deepEqual(fullPathLines, [
+    'https://a.example.com/cc332030/git.git',
+    'https://b.example.com/cc332030/git.git',
+    'https://c.example.com/cc332030/git.git'
+  ], 'each destination full path should be printed in order')
+
   // 仓库不存在的 a 被跳过，没有发起 push。
   assert.ok(
     errorLogs.some(line => line.includes('target repository not found') && line.includes('a.example.com')),
