@@ -6,6 +6,8 @@
       DESTINATIONS:
         - host: https://github.com
           tokenEnv: GITHUB_TOKEN
+        - host: https://gitlab.com/c332030
+          tokenEnv: GITLAB_TOKEN
         - host: https://gitee.com/c332030
           tokenEnv: GITEE_TOKEN
         #- host: https://cnb.build/c332030
