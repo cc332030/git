@@ -15,8 +15,8 @@ const mirrorSource = require('node:fs').readFileSync(
   'utf8'
 )
 assert.match(mirrorSource, /checkRepository\(\{ owner: target\.owner, repository: target\.repository, ownerType: target\.ownerType \}\)/)
-// 仓库不存在时只同步已存在的仓库：跳过该目标，不再尝试自动建仓。
-assert.doesNotMatch(mirrorSource, /createRepository\(\{ owner: target\.owner/)
+// 仓库不存在时自动创建后再同步。
+assert.match(mirrorSource, /ensureRepository\(\{[\s\S]*owner: target\.owner[\s\S]*repository: target\.repository[\s\S]*\}\)/)
 assert.match(mirrorSource, /pushOptions\.pushRefspec\(branch, \{ destination, force \}\)/)
 
 console.log('mirror e2e: ok')

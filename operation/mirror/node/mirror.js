@@ -16,7 +16,6 @@ function loadDeps() {
   const logger = require('./lib/runtime/logger')
   return {
     MirrorError: errors.MirrorError,
-    RepositoryNotFoundError: errors.RepositoryNotFoundError,
     urls,
     request: http.request,
     registry,
@@ -30,7 +29,7 @@ function loadDeps() {
 }
 
 function run(deps) {
-const { MirrorError, RepositoryNotFoundError } = deps
+const { MirrorError } = deps
 const { parseGitUrl, destinationUrl, parseDestination } = deps.urls
 const { request } = deps
 const { detectProvider } = deps.registry
@@ -187,7 +186,16 @@ async function main() {
       if (target.scheme === 'https') {
         const manageTokenEnv = resolveManageTokenEnv(target)
         const provider = await detectProvider(target.host, { env, request, tokenEnv: manageTokenEnv })
-        await provider.checkRepository({ owner: target.owner, repository: target.repository, ownerType: target.ownerType })
+        if (truthy(env('ENSURE_REPOSITORY'), true)) {
+          await provider.ensureRepository({
+            owner: target.owner,
+            repository: target.repository,
+            ownerType: target.ownerType,
+            visibility: env('REPO_VISIBILITY') || 'private'
+          })
+        } else {
+          await provider.checkRepository({ owner: target.owner, repository: target.repository, ownerType: target.ownerType })
+        }
       }
 
       const destination = destinationUrl(target)
@@ -200,12 +208,7 @@ async function main() {
       }
     } catch (error) {
       failed += 1
-      if (error instanceof RepositoryNotFoundError) {
-        // 目标仓库不存在：只同步已存在的仓库，跳过该目标但不中断后续同步。
-        logError(`target repository not found, skip sync to ${label}`, error)
-      } else {
-        logError(`sync to ${label} failed, skip this target`, error)
-      }
+      logError(`sync to ${label} failed, skip this target`, error)
     }
   }
 
