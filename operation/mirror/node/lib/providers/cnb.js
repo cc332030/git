@@ -1,6 +1,7 @@
 const { BaseProvider } = require('../base-provider')
 const { MirrorError, RepositoryNotFoundError } = require('../errors')
 const { ownerTypeFromProbe } = require('../owner-type')
+const { authPlaceholder } = require('../base-provider')
 
 // 版本 v1：CNB API 查询 /<owner>/<repo>，POST /<owner>/-/repos 创建。
 // CNB 用户空间（网页 /u/<user>）与组织共用该创建端点，ownerType 不改变路径；
@@ -32,7 +33,7 @@ class CnbProvider extends BaseProvider {
   }
 
   authHeaders() {
-    return { authorization: `Bearer ${this.token}` }
+    return { authorization: authPlaceholder('Bearer ') }
   }
 
   // CNB 的仓库查询 404 响应形如 {"errcode":5,"errmsg":"Resource not found."}。
@@ -53,8 +54,8 @@ class CnbProvider extends BaseProvider {
     const name = encodeURIComponent(owner)
     const headers = this.authHeaders()
     const [userProbe, orgProbe] = await Promise.all([
-      this.probe(this.apiUrl(`/users/${name}`), headers),
-      this.probe(this.apiUrl(`/${name}`), headers)
+      this.probe(this.apiUrl(`/users/${name}`), { headers }),
+      this.probe(this.apiUrl(`/${name}`), { headers })
     ])
     return ownerTypeFromProbe(this.exists(userProbe), this.exists(orgProbe))
   }
@@ -63,10 +64,10 @@ class CnbProvider extends BaseProvider {
     if (this.version !== 'v1') throw new MirrorError(`unsupported CNB API version: ${this.version}`)
 
     const url = this.apiUrl(`/${owner}/${repository}`)
-    const exists = await this.request(url, {
+    const exists = await this.request(url, this.authOptions({
       headers: this.authHeaders(),
       expectJson: false
-    }).catch(error => {
+    })).catch(error => {
       throw this.normalizeRepositoryLookupError(error, url)
     })
     if (!exists || !exists.trim().startsWith('{')) {
@@ -84,11 +85,11 @@ class CnbProvider extends BaseProvider {
   async createRepository({ owner, repository, visibility = 'private', ownerType } = {}) {
     if (this.version !== 'v1') throw new MirrorError(`unsupported CNB API version: ${this.version}`)
 
-    await this.request(this.apiUrl(`/${owner}/-/repos`), {
+    await this.request(this.apiUrl(`/${owner}/-/repos`), this.authOptions({
       method: 'POST',
       headers: { ...this.authHeaders(), 'content-type': 'application/json' },
       body: { name: repository, visibility }
-    })
+    }))
   }
 }
 

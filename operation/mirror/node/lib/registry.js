@@ -1,4 +1,5 @@
 const { MirrorError } = require('./errors')
+const { TOKEN_PLACEHOLDER } = require('./runtime/credentials')
 const CnbProvider = require('./providers/cnb')
 const GithubProvider = require('./providers/github')
 const GitlabProvider = require('./providers/gitlab')
@@ -40,36 +41,37 @@ function knownProviderByHost(host) {
   return HOST_PROVIDERS.find(item => item.host === host.toLowerCase())
 }
 
-async function detectProvider(host, { env, request, token }) {
+async function detectProvider(host, { env, request, tokenEnv }) {
   const explicit = env('PROVIDER')
-  if (explicit) return createProvider(explicit, host, { env, request, token })
+  if (explicit) return createProvider(explicit, host, { env, request, tokenEnv })
 
   const known = knownProviderByHost(host)
-  if (known) return createProvider(known.name, host, { env, request, token })
+  if (known) return createProvider(known.name, host, { env, request, tokenEnv })
 
   // 自建服务默认按 Gitea 兼容处理；探测仅用于日志/后续扩展，不改变默认策略。
-  await probeGitea(host, { request, token })
-  return createProvider('gitea', host, { env, request, token })
+  await probeGitea(host, { request, env, tokenEnv })
+  return createProvider('gitea', host, { env, request, tokenEnv })
 }
 
-async function probeGitea(host, { request, token }) {
-  const headers = token ? { authorization: `token ${token}` } : {}
+async function probeGitea(host, { request, env, tokenEnv }) {
+  const hasToken = Boolean(tokenEnv && env(tokenEnv))
+  const headers = hasToken ? { authorization: `token ${TOKEN_PLACEHOLDER}` } : {}
   try {
-    await request(`https://${host}/api/v1/version`, { headers, expectJson: false })
+    await request(`https://${host}/api/v1/version`, { headers, expectJson: false, tokenEnv, env })
     return true
   } catch {
     return false
   }
 }
 
-function createProvider(name, host, { env, request, token }) {
+function createProvider(name, host, { env, request, tokenEnv }) {
   const Provider = PROVIDER_CLASSES[name]
   if (!Provider) throw new MirrorError(`unsupported provider: ${name}`)
 
   const versionName = `PROVIDER_VERSION_${name.toUpperCase()}`
   const version = env(versionName) || env('PROVIDER_VERSION') || DEFAULT_VERSIONS[name]
   const apiEndpoint = name === 'cnb' ? env('CNB_API_ENDPOINT') : ''
-  return new Provider({ host, env, request, token, version, apiEndpoint })
+  return new Provider({ host, env, request, tokenEnv, version, apiEndpoint })
 }
 
 module.exports = { createProvider, detectProvider, knownProviderByHost, PROVIDER_CLASSES }

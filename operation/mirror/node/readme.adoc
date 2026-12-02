@@ -46,7 +46,7 @@ env:
 
 目标只写 host（或 host + owner），脚本按当前组织名和仓库名自动推断，不支持完整仓库 URL（例如 `https://host/owner/repo.git`）。
 
-HTTPS 目标必须显式写出完整 token 环境变量名，脚本按该名称读取并注入 credential store，不做默认推断；ssh 目标只依赖调用方私钥，不读取 token。
+HTTPS 目标必须显式写出完整 token 环境变量名，脚本只保存变量名、不保存 token 值；token 在真正发起请求的瞬间才从环境变量读取并注入，不做默认推断；ssh 目标只依赖调用方私钥，不读取 token。
 在 CNB 流水线中，这些变量由 `imports` 从密钥仓库注入，任务脚本可直接使用；无需在命令前重复 `VAR="${VAR}"` 导出。
 
 `cnb/mirror.yml` 的默认目标已设为 github / gitee / cnb.build，分别使用 `GITHUB_TOKEN` / `GITEE_TOKEN` / `CNB_BUILD_TOKEN`；三个变量由 `imports` 从密钥仓库注入。
@@ -80,7 +80,16 @@ owner/repository 的优先级：目标里的显式值 → 目标里的 `ownerEnv
 - `ENSURE_REPOSITORY`：保留兼容，当前只同步已存在仓库，不再自动创建；仓库不存在时记 ERROR 日志并跳过该目标
 - `REPO_VISIBILITY`：保留兼容，当前不自动创建仓库
 
-注意：管理 token 只从目标对象的 `manageTokenEnv` 指定的环境变量读取，没有通用 `MANAGE_TOKEN` 或按 host 拼接的默认变量；未配置时管理 token 与当前 HTTPS 目标的 `tokenEnv` 相同。当前**只同步已存在的仓库**：HTTPS 目标在仓库不存在时会记一条 ERROR 级别日志并跳过该目标，不尝试自动创建；随后继续同步其余目标。各目标相互独立：任一目标的仓库检查失败、推送失败（含 `git push` 非零退出）都被单独捕获，错误写入 ERROR 日志后继续下一个目标，不会中断整体同步。全部目标处理完后，若有失败目标则设置非零退出码。仓库查询的 404 会区分「仓库不存在」和「API 地址/路由变更」：只对仓库查询 GET 且响应体符合该服务「not found」约定的 404 视为目标尚不存在（记 ERROR 并跳过）；API 路径变更、版本错误、鉴权问题等产生的 404 或其它错误同样记 ERROR 并跳过该目标。
+注意：管理 token 只从目标对象的 `manageTokenEnv` 指定的环境变量读取，没有通用 `MANAGE_TOKEN` 或按 host 拼接的默认变量；未配置时管理 token 与当前 HTTPS 目标的 `tokenEnv` 相同。当前**只同步已存在的仓库**：HTTPS 目标在仓库不存在时会记一条 ERROR 级别日志并跳过该目标，不尝试自动创建；随后继续同步其余目标。各目标相互独立：任一目标的仓库检查失败、推送失败（含 `git push` 非零退出）都被单独捕获，错误写入 ERROR 日志后继续下一个目标，不会中断整体同步。全部目标处理完后，若有失败目标则设置非零退出码。仓库查询的 404 会区分「仓库不存在」和「API 地址/路由变更」：只对仓库查询 GET 且响应体符合该服务「not found」约定的 404 视为目标尚不存在（记 ERROR 并跳过）；API 路径变更、版本错误、鉴权问题等产生的 404 或其它错误同样记 ERROR 并跳过该目标。 Gitee 的「not found」约定同时包含 `Not Found Project`（`{"message":"Not Found Project"}`）。
+
+
+== 凭据处理（结构化、延迟注入）
+
+token 不会写进任何 URL、命令行参数、文件或者打印出来的消息里，从结构上避免暴露：
+
+- 各 provider 构造请求时，URL query / Authorization 头里只放占位符 `${MIRROR_TOKEN}`，不是真实 token。
+- HTTP 层（`lib/http.js`）在 `fetch` 调用的前一刻才按 `tokenEnv` 从环境变量读取真实值，替换占位符；错误对象仍然只带占位符，日志中不会出现真实 token。
+- git 推送走 credential helper 外部脚本：`~/.mirror/credential-map` 只记录 `host -> token 环境变量名` 的映射，helper 在 git 索取凭据时才读取环境变量取值并输出。token 不落盘、不进 `git push` 参数、不进 remote URL，因此日志里没有可泄露的明文。
 
 
 == 超时配置

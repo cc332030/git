@@ -1,6 +1,7 @@
 const { BaseProvider } = require('../base-provider')
 const { MirrorError, RepositoryNotFoundError } = require('../errors')
 const { ownerTypeFromProbe } = require('../owner-type')
+const { TOKEN_PLACEHOLDER } = require('../runtime/credentials')
 
 class GitlabProvider extends BaseProvider {
   constructor(options) {
@@ -13,7 +14,7 @@ class GitlabProvider extends BaseProvider {
   }
 
   authHeaders() {
-    return { 'private-token': this.token }
+    return { 'private-token': TOKEN_PLACEHOLDER }
   }
 
   isRepositoryLookupResponse(body) {
@@ -30,8 +31,8 @@ class GitlabProvider extends BaseProvider {
   async detectOwnerType(owner) {
     const name = encodeURIComponent(owner)
     const [userProbe, orgProbe] = await Promise.all([
-      this.probe(this.apiUrl(`/users?username=${name}`), this.authHeaders()),
-      this.probe(this.apiUrl(`/groups/${name}`), this.authHeaders())
+      this.probe(this.apiUrl(`/users?username=${name}`), { headers: this.authHeaders() }),
+      this.probe(this.apiUrl(`/groups/${name}`), { headers: this.authHeaders() })
     ])
     const userExists = userProbe && Array.isArray(userProbe.json) ? userProbe.json.length > 0 : null
     return ownerTypeFromProbe(userExists === null ? this.exists(userProbe) : userExists, this.exists(orgProbe))
@@ -42,10 +43,10 @@ class GitlabProvider extends BaseProvider {
 
     const path = encodeURIComponent(`${owner}/${repository}`)
     const url = this.apiUrl(`/projects/${path}`)
-    await this.request(url, {
+    await this.request(url, this.authOptions({
       headers: this.authHeaders(),
       expectJson: false
-    }).catch(error => {
+    })).catch(error => {
       throw this.normalizeRepositoryLookupError(error, url)
     })
   }
@@ -61,9 +62,9 @@ class GitlabProvider extends BaseProvider {
   // 组织目标需先用完整路径查到 group id；查不到则抛出，避免建到错误的命名空间。
   async resolveNamespaceId(owner) {
     const path = encodeURIComponent(owner)
-    const result = await this.request(this.apiUrl(`/groups/${path}`), {
+    const result = await this.request(this.apiUrl(`/groups/${path}`), this.authOptions({
       headers: this.authHeaders()
-    })
+    }))
     if (!result || !result.id) {
       throw new MirrorError(`unable to resolve GitLab namespace id for ${owner}`)
     }
@@ -75,7 +76,7 @@ class GitlabProvider extends BaseProvider {
 
     const isOrg = await this.isOrganization(owner, ownerType)
     const namespaceId = isOrg ? await this.resolveNamespaceId(owner) : ''
-    await this.request(this.apiUrl('/projects'), {
+    await this.request(this.apiUrl('/projects'), this.authOptions({
       method: 'POST',
       headers: { ...this.authHeaders(), 'content-type': 'application/json' },
       body: {
@@ -83,7 +84,7 @@ class GitlabProvider extends BaseProvider {
         ...(namespaceId ? { namespace_id: namespaceId } : {}),
         visibility: visibility === 'private' ? 'private' : 'public'
       }
-    })
+    }))
   }
 }
 

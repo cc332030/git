@@ -16,28 +16,29 @@ class GiteeProvider extends BaseProvider {
     if (!body) return true
     try {
       const json = JSON.parse(body)
-      return json && typeof json.message === 'string' && /^(not found|repo not found)$/i.test(json.message)
+      return json && typeof json.message === 'string' && /^(not found|repo not found|not found project)$/i.test(json.message.trim())
     } catch {
       return false
     }
   }
 
   // 按 Gitee API 探测 owner 类型：/users/{owner} 的 type 字段区分用户/组织。
+  // token 走 query 占位符，真实值只在 request 内注入，URL 字符串永远不含明文。
   async detectOwnerType(owner) {
     const name = encodeURIComponent(owner)
-    const query = this.token ? `?access_token=${encodeURIComponent(this.token)}` : ''
-    const userProbe = await this.probe(`${this.apiUrl(`/users/${name}`)}${query}`)
+    const suffix = this.hasToken() ? this.authenticatedPath('') : ''
+    const userProbe = await this.probe(`${this.apiUrl(`/users/${name}`)}${suffix}`)
     const fromType = ownerTypeFromUserType(userProbe && userProbe.json)
     if (fromType) return fromType
-    const orgProbe = await this.probe(`${this.apiUrl(`/orgs/${name}`)}${query}`)
+    const orgProbe = await this.probe(`${this.apiUrl(`/orgs/${name}`)}${suffix}`)
     return ownerTypeFromProbe(this.exists(userProbe), this.exists(orgProbe))
   }
 
   async checkRepository({ owner, repository }) {
     if (this.version !== 'v5') throw new MirrorError(`unsupported Gitee API version: ${this.version}`)
 
-    const url = `${this.apiUrl(`/repos/${owner}/${repository}`)}?access_token=${encodeURIComponent(this.token)}`
-    await this.request(url, { expectJson: false }).catch(error => {
+    const url = `${this.apiUrl(`/repos/${owner}/${repository}`)}${this.authenticatedPath('')}`
+    await this.request(url, this.authOptions({ expectJson: false })).catch(error => {
       throw this.normalizeRepositoryLookupError(error, url)
     })
   }
@@ -56,11 +57,11 @@ class GiteeProvider extends BaseProvider {
     // /orgs/{org}/repos 不是 Gitee 的有效路由（实测 404）。
     const body = { name: repository, private: visibility === 'private' }
     if (await this.isOrganization(owner, ownerType)) body.organization = owner
-    await this.request(`${this.apiUrl('/user/repos')}?access_token=${encodeURIComponent(this.token)}`, {
+    await this.request(`${this.apiUrl('/user/repos')}${this.authenticatedPath('')}`, this.authOptions({
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body
-    })
+    }))
   }
 }
 
