@@ -1,23 +1,51 @@
 const { MirrorError, RepositoryNotFoundError } = require('./errors')
-const { explicitOwnerType, ownerTypeFromProbe, ownerTypeFromUserType } = require('./owner-type')
+const { TOKEN_PLACEHOLDER } = require('./runtime/credentials')
+const { explicitOwnerType } = require('./owner-type')
+
+// provider 只持有 token 的环境变量名（tokenEnv），不持有 token 值。
+// 真实 token 只在 request() 调用的瞬间由环境变量解析注入，provider 的 url/headers
+// 里始终只有占位符，从结构上杜绝 token 进入字符串、日志或错误对象。
+function authPlaceholder(prefix = '') {
+  return `${prefix}${TOKEN_PLACEHOLDER}`
+}
 
 class BaseProvider {
-  constructor({ host, env, request, token }) {
+  constructor({ host, env, request, tokenEnv }) {
     this.host = host
     this.env = env
     this.request = request
-    this.token = token
+    this.tokenEnv = tokenEnv || ''
     this._ownerTypeCache = new Map()
   }
 
-  // 自检：token 缺失时跳过 ensureRepository，避免在没有管理权限时中断纯 git push。
+  // 自检：token 环境变量缺失时跳过管理操作，避免中断纯 git push。
   canManage() {
-    return Boolean(this.token)
+    return Boolean(this.tokenEnv && this.env(this.tokenEnv))
+  }
+
+  hasToken() {
+    return this.canManage()
   }
 
   // provider 名由 registry 写入实例，避免凭据/管理 token 反推 provider。
   get providerName() {
     return this.constructor.name.replace(/Provider$/, '').toLowerCase()
+  }
+
+  // 统一的 token 引用：传给 http.request，由它在 fetch 瞬间替换占位符。
+  authOptions(extra = {}) {
+    return { tokenEnv: this.tokenEnv, env: this.env, ...extra }
+  }
+
+  // 某些 provider（Gitee/AtomGit）的 API 只接受 query token。这里用占位符构造 URL，
+  // 真实 token 在 request 内部注入；URL 字符串本身永远不含明文。
+  authenticatedPath(pathname, params = {}) {
+    const parts = [`access_token=${TOKEN_PLACEHOLDER}`]
+    for (const [key, value] of Object.entries(params)) {
+      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+    }
+    const query = parts.join('&')
+    return query ? `${pathname}?${query}` : pathname
   }
 
   // 每个 provider 覆盖这里给出检测方式：默认按 owner 名称启发式，不写死具体 owner。
@@ -28,8 +56,8 @@ class BaseProvider {
 
   // 探测某个 URL。返回 { status, json } 或 null（网络错误）。
   // 401/403 视为「存在但无权访问」：json 通常没有，但 HTTP 语义说明资源存在。
-  async probe(url, headers = {}) {
-    const result = await this.request(url, { expectJson: true, headers }).then(
+  async probe(url, options = {}) {
+    const result = await this.request(url, this.authOptions({ expectJson: true, ...options })).then(
       json => ({ status: 200, json }),
       error => {
         const status = error && error.status
@@ -97,4 +125,4 @@ class BaseProvider {
   }
 }
 
-module.exports = { BaseProvider }
+module.exports = { BaseProvider, authPlaceholder }

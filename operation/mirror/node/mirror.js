@@ -185,8 +185,8 @@ async function main() {
     const label = `${target.host} ${target.owner}/${target.repository}`
     try {
       if (target.scheme === 'https') {
-        const manageToken = resolveManageToken(target, env)
-        const provider = await detectProvider(target.host, { env, request, token: manageToken })
+        const manageTokenEnv = resolveManageTokenEnv(target)
+        const provider = await detectProvider(target.host, { env, request, tokenEnv: manageTokenEnv })
         await provider.checkRepository({ owner: target.owner, repository: target.repository, ownerType: target.ownerType })
       }
 
@@ -218,10 +218,10 @@ async function main() {
   }
 }
 
-function resolveManageToken(target, env) {
+function resolveManageTokenEnv(target) {
   const manageTokenEnv = target.manageTokenEnv || target.tokenVar
-  if (!manageTokenEnv) return ''
-  return env(manageTokenEnv) || throwEnvMissing(manageTokenEnv)
+  if (!manageTokenEnv) throwEnvMissing(manageTokenEnv)
+  return manageTokenEnv
 }
 
 return main()

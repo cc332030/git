@@ -16,7 +16,7 @@ function capture(Provider, options = {}) {
   const provider = new Provider({
     host: options.host || 'example.com',
     env,
-    token: 'test-token',
+    tokenEnv: 'TEST_TOKEN',
     version: options.version,
     request: async (url, opts) => {
       calls.push({ url, opts })
@@ -50,7 +50,7 @@ async function assertCreate(Provider, options, ownerType, expected) {
 function probeProvider(Provider, options, owner) {
   const calls = []
   const provider = new Provider({
-    host: options.host, env, token: 'test-token', version: options.version,
+    host: options.host, env, tokenEnv: 'TEST_TOKEN', version: options.version,
     request: async (url, opts) => {
       calls.push({ url, opts })
       return '{}' // 两个探测端点都返回存在 -> 无法区分，走启发式
@@ -66,18 +66,18 @@ async function run() {
 
   for (const Provider of [AtomgitProvider, GitcodeProvider]) {
     await assertCreate(Provider, { host: 'atomgit.com', version: 'v5' }, 'user', {
-      url: 'https://api.atomgit.com/api/v5/user/repos?access_token=test-token'
+      url: 'https://api.atomgit.com/api/v5/user/repos?access_token=${MIRROR_TOKEN}'
     })
     await assertCreate(Provider, { host: 'atomgit.com', version: 'v5' }, 'org', {
-      url: 'https://api.atomgit.com/api/v5/orgs/team1/repos?access_token=test-token'
+      url: 'https://api.atomgit.com/api/v5/orgs/team1/repos?access_token=${MIRROR_TOKEN}'
     })
   }
 
   await assertCreate(GiteeProvider, { host: 'gitee.com', version: 'v5' }, 'user', {
-    url: 'https://gitee.com/api/v5/user/repos?access_token=test-token'
+    url: 'https://gitee.com/api/v5/user/repos?access_token=${MIRROR_TOKEN}'
   })
   await assertCreate(GiteeProvider, { host: 'gitee.com', version: 'v5' }, 'org', {
-    url: 'https://gitee.com/api/v5/user/repos?access_token=test-token',
+    url: 'https://gitee.com/api/v5/user/repos?access_token=${MIRROR_TOKEN}',
     body: { name: 'git', private: true, organization: 'team1' }
   })
 
@@ -88,7 +88,7 @@ async function run() {
   {
     const calls = []
     const provider = new GitlabProvider({
-      host: 'gitlab.com', env, token: 'test-token', version: 'v4',
+      host: 'gitlab.com', env, tokenEnv: 'TEST_TOKEN', version: 'v4',
       request: async (url, opts) => {
         calls.push({ url, opts })
         if (!opts.method || opts.method === 'GET') return { id: 42, path: 'team1' }
@@ -114,8 +114,8 @@ async function run() {
     await provider.createRepository({ owner: 'team1', repository: 'git' })
     const urls = calls.filter(c => !c.opts.method || c.opts.method === 'GET').map(c => c.url).sort()
     assert.deepEqual(urls, [
-      'https://api.atomgit.com/api/v5/orgs/team1?access_token=test-token',
-      'https://api.atomgit.com/api/v5/users/team1?access_token=test-token'
+      'https://api.atomgit.com/api/v5/orgs/team1?access_token=${MIRROR_TOKEN}',
+      'https://api.atomgit.com/api/v5/users/team1?access_token=${MIRROR_TOKEN}'
     ])
   }
   {
@@ -147,7 +147,7 @@ async function run() {
   {
     let secondProbe = false
     const provider = new GithubProvider({
-      host: 'github.com', env, token: 'test-token', version: 'v3',
+      host: 'github.com', env, tokenEnv: 'TEST_TOKEN', version: 'v3',
       request: async (url, opts) => {
         if (opts.method === 'POST') return '{}'
         if (/\/users\//.test(url)) return { type: 'Organization', login: 'team1' }
@@ -163,7 +163,7 @@ async function run() {
   {
     const urls = []
     const provider = new GiteeProvider({
-      host: 'gitee.com', env, token: '', version: 'v5',
+      host: 'gitee.com', env, tokenEnv: '', version: 'v5',
       request: async (url, opts) => {
         urls.push(url)
         if (/\/users\//.test(url)) return { type: 'User', login: 'c332030' }
@@ -179,7 +179,7 @@ async function run() {
     async function createWithProbe(Provider, options, userStatus, orgStatus) {
       const calls = []
       const provider = new Provider({
-        host: options.host, env, token: 'test-token', version: options.version,
+        host: options.host, env, tokenEnv: 'TEST_TOKEN', version: options.version,
         request: async (url, opts) => {
           calls.push({ url, opts })
           if (opts.method === 'POST') return '{}'
@@ -211,7 +211,7 @@ async function run() {
   {
     const calls = []
     const provider = new GithubProvider({
-      host: 'github.com', env, token: 'test-token', version: 'v3',
+      host: 'github.com', env, tokenEnv: 'TEST_TOKEN', version: 'v3',
       request: async (url, opts) => {
         calls.push({ url, method: opts.method })
         if (!opts.method) {
@@ -233,7 +233,7 @@ async function run() {
   for (const ownerType of ['user', 'org']) {
     let created = false
     const provider = new CnbProvider({
-      host: 'cnb.build', env, token: 'test-token', version: 'v1',
+      host: 'cnb.build', env, tokenEnv: 'TEST_TOKEN', version: 'v1',
       request: async (url, opts) => {
         if (opts && opts.method === 'POST') {
           created = true
@@ -255,7 +255,7 @@ async function run() {
   {
     let created = false
     const provider = new GiteaProvider({
-      host: 'git.example.com', env, token: 'test-token', version: 'v1',
+      host: 'git.example.com', env, tokenEnv: 'TEST_TOKEN', version: 'v1',
       request: async (url, opts) => {
         if (opts && opts.method === 'POST') {
           created = true

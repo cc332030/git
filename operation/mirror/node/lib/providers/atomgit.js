@@ -1,9 +1,10 @@
 const { BaseProvider } = require('../base-provider')
 const { MirrorError, RepositoryNotFoundError } = require('../errors')
 const { ownerTypeFromProbe, ownerTypeFromUserType } = require('../owner-type')
+const { TOKEN_PLACEHOLDER } = require('../runtime/credentials')
 
 // AtomGit / GitCode 公开实例共用业务 API：https://api.atomgit.com/api/v5。
-// 认证走 query.access_token；组织仓库与个人仓库创建路径不同。
+// 认证走 query.access_token 占位符；真实 token 只在 request() 注入。
 class AtomgitProvider extends BaseProvider {
   constructor(options) {
     super(options)
@@ -16,8 +17,11 @@ class AtomgitProvider extends BaseProvider {
   }
 
   apiUrl(pathname, params = {}) {
-    const query = new URLSearchParams({ access_token: this.token, ...params })
-    return `https://api.atomgit.com/api/${this.version}${pathname}?${query}`
+    const pairs = [`access_token=${TOKEN_PLACEHOLDER}`]
+    for (const [key, value] of Object.entries(params)) {
+      pairs.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+    }
+    return `https://api.atomgit.com/api/${this.version}${pathname}?${pairs.join('&')}`
   }
 
   isRepositoryLookupResponse(body) {
@@ -47,7 +51,7 @@ class AtomgitProvider extends BaseProvider {
 
     const path = `${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`
     const url = this.apiUrl(`/repos/${path}`)
-    await this.request(url, { expectJson: false }).catch(error => {
+    await this.request(url, this.authOptions({ expectJson: false })).catch(error => {
       throw this.normalizeRepositoryLookupError(error, url)
     })
   }
@@ -68,7 +72,7 @@ class AtomgitProvider extends BaseProvider {
     const createPath = isOrg
       ? `/orgs/${encodeURIComponent(owner)}/repos`
       : '/user/repos'
-    await this.request(this.apiUrl(createPath), {
+    await this.request(this.apiUrl(createPath), this.authOptions({
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: {
@@ -78,7 +82,7 @@ class AtomgitProvider extends BaseProvider {
         repository_type: 'code',
         auto_init: false
       }
-    })
+    }))
   }
 }
 

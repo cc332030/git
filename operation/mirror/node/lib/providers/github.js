@@ -1,6 +1,6 @@
-const { BaseProvider } = require('../base-provider')
 const { MirrorError, RepositoryNotFoundError } = require('../errors')
 const { ownerTypeFromProbe, ownerTypeFromUserType } = require('../owner-type')
+const { BaseProvider, authPlaceholder } = require('../base-provider')
 
 class GithubProvider extends BaseProvider {
   constructor(options) {
@@ -20,12 +20,13 @@ class GithubProvider extends BaseProvider {
 
   canManage() {
     // public_repo / repo 权限足够推送，但只有完整 token 才尝试创建仓库。
-    return Boolean(this.token) && ['v3', '2022-11-28'].includes(this.version)
+    return super.canManage() && ['v3', '2022-11-28'].includes(this.version)
   }
 
+  // Authorization 头用占位符；真实 token 由 http.request 在 fetch 瞬间注入。
   authHeaders() {
     return {
-      authorization: `Bearer ${this.token}`,
+      authorization: authPlaceholder('Bearer '),
       'x-github-api-version': this.version === 'v3' ? '2022-11-28' : this.version
     }
   }
@@ -38,10 +39,10 @@ class GithubProvider extends BaseProvider {
   // 但响应体 type 字段能区分；type 缺失时再用 /orgs/{owner} 的存在性判断。
   async detectOwnerType(owner) {
     const name = encodeURIComponent(owner)
-    const userProbe = await this.probe(this.apiUrl(`/users/${name}`), this.authHeaders())
+    const userProbe = await this.probe(this.apiUrl(`/users/${name}`), { headers: this.authHeaders() })
     const fromType = ownerTypeFromUserType(userProbe && userProbe.json)
     if (fromType) return fromType
-    const orgProbe = await this.probe(this.apiUrl(`/orgs/${name}`), this.authHeaders())
+    const orgProbe = await this.probe(this.apiUrl(`/orgs/${name}`), { headers: this.authHeaders() })
     return ownerTypeFromProbe(this.exists(userProbe), this.exists(orgProbe))
   }
 
@@ -51,10 +52,10 @@ class GithubProvider extends BaseProvider {
     }
 
     const url = this.apiUrl(`/repos/${owner}/${repository}`)
-    await this.request(url, {
+    await this.request(url, this.authOptions({
       headers: this.authHeaders(),
       expectJson: false
-    }).catch(error => {
+    })).catch(error => {
       throw this.normalizeRepositoryLookupError(error, url)
     })
   }
@@ -72,11 +73,11 @@ class GithubProvider extends BaseProvider {
     }
 
     const path = (await this.isOrganization(owner, ownerType)) ? `/orgs/${owner}/repos` : '/user/repos'
-    await this.request(this.apiUrl(path), {
+    await this.request(this.apiUrl(path), this.authOptions({
       method: 'POST',
       headers: { ...this.authHeaders(), 'content-type': 'application/json' },
       body: { name: repository, private: visibility === 'private' }
-    })
+    }))
   }
 }
 
