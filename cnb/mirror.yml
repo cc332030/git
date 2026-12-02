@@ -1,9 +1,18 @@
 
 .mirror: &mirror
   - env:
-      REPOS: github.com
+      # 默认同步到 github / gitee / cnb.build；令牌变量由 imports 注入
+      # 元素必须是对象；可配置 tokenEnv / ownerEnv / repositoryEnv
+      DESTINATIONS:
+        - host: https://github.com
+          tokenEnv: GITHUB_TOKEN
+        - host: https://gitee.com/c332030
+          tokenEnv: GITEE_TOKEN
+        - host: https://cnb.build/c332030
+          tokenEnv: CNB_BUILD_TOKEN
+      ENSURE_REPOSITORY: 'true'
     imports:
-      # 从密钥仓库导入 GITHUB_TOKEN（Secret 仓库，仅流水线可访问）
+      # 从密钥仓库导入 DESTINATIONS 中声明的 token 变量
       - https://cnb.cool/cc332030/secrets/-/blob/main/secrets.yml
     services:
       - docker
@@ -12,34 +21,32 @@
     stages:
       - name: check-env
         script: |
-          echo "check GITHUB_TOKEN"
-          if [ -z "${GITHUB_TOKEN}" ]; then
-            echo "ERROR: GITHUB_TOKEN is not injected, please check imports from cc332030/secrets"
-            exit 1
-          fi
-          echo "GITHUB_TOKEN is injected"
+          node -e '
+          const { readDestinations } = require("./operation/mirror/node/lib/runtime/destinations")
+          const destinations = readDestinations(process.env)
+          const tokenVars = destinations
+            .map(item => item.host && item.host.startsWith("https://") ? item.tokenEnv : "")
+            .filter(name => typeof name === "string" && name)
+          const missing = [...new Set(tokenVars
+            .filter(Boolean)
+            .filter(name => !process.env[name]))]
+          if (missing.length) {
+            console.error(`ERROR: missing token env vars: ${missing.join(", ")}`)
+            process.exit(1)
+          }
+          console.log(`token env vars are injected: ${destinations.length}`)
+          '
       - name: mirror
         script: |
-          # 同步范围 = 当前分支 + tags，因此需要显式确定「当前分支」。
-          # 优先使用平台内置变量 CNB_BRANCH；缺失时回退到工作区的 HEAD。
-          BRANCH="${CNB_BRANCH}"
-          if [ -z "${BRANCH}" ]; then
-            BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || true)
-          fi
-          if [ -z "${BRANCH}" ]; then
-            echo "ERROR: unable to determine current branch, please set BRANCH" >&2
-            exit 1
-          fi
-          echo "BRANCH: ${BRANCH}"
-          export BRANCH
-
-          # 兼容：优先使用本仓库脚本，不存在时再取远程
-          if [ -f "script/mirror/linux/push-github-https.sh" ]; then
-            echo "use local script: script/mirror/linux/push-github-https.sh"
-            sh script/mirror/linux/push-github-https.sh
+          # 同步范围 = 当前分支 + tags，由脚本自动识别 CNB_BRANCH/HEAD
+          # 本地优先用当前分支脚本，远程兜底用 master 脚本
+          # imports 注入的环境变量会直接传入脚本，无需重复导出
+          if [ -f "operation/mirror/node/mirror.js" ]; then
+            echo "use local script: operation/mirror/node/mirror.js"
+            node operation/mirror/node/mirror.js
           else
-            echo "use remote script: push-github-https.sh"
-            curl -sL https://github.com/cc332030/git/raw/master/script/mirror/linux/push-github-https.sh | sh
+            echo "use remote script: mirror.js"
+            curl -sL https://github.com/cc332030/git/raw/master/operation/mirror/node/mirror.js | node
           fi
 
 "(main|master|dev)":

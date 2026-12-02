@@ -1,0 +1,88 @@
+= mirror.js
+
+通用同步脚本，使用 Node.js 实现：按目标地址识别 https / ssh，同步「当前分支 + tags」到目标仓库。
+脚本按目标 host 选择 provider，支持 CNB、GitHub、GitLab、Gitee、Gitea、GitCode、AtomGit；不支持或未识别的自建服务按 Gitea 兼容方式处理。
+推送始终交给系统 `git` CLI，provider 只负责识别服务类型并检查目标仓库是否存在；只同步已存在的仓库，不自动创建。
+
+== 运行方式
+
+[source,shell script]
+----
+# 本仓库内优先执行模块化脚本
+node operation/mirror/node/mirror.js
+
+# 远程执行时，入口会从 GitHub raw 自动下载 lib/ 下的模块
+curl -sL https://github.com/cc332030/git/raw/master/operation/mirror/node/mirror.js | node
+
+# 自建/镜像地址可通过 MIRROR_MODULE_BASE_URL 指定模块根路径
+MIRROR_MODULE_BASE_URL=https://example.com/cc332030/git/raw/master/operation/mirror/node/ \
+  curl -sL https://example.com/cc332030/git/raw/master/operation/mirror/node/mirror.js | node
+----
+
+== 目标配置
+
+`DESTINATIONS` 必须是对象数组，单个目标也保持数组形式。在 CNB 流水线里通过 `env.DESTINATIONS` 的 YAML 数组声明，平台会注入 `DESTINATIONS_0_host` / `DESTINATIONS_0_tokenEnv` 等平铺变量；脚本会自动按该格式还原。本地运行同样支持传入 JSON 字符串。每个元素只接受以下字段：
+
+- `host`：目标地址，必填；支持 `https://host`、`https://host/owner`、`git@host`、`git@host:owner`
+- `tokenEnv`：HTTPS 目标的 token 环境变量名，必填；ssh 目标不要设置
+- `manageTokenEnv`：可选，检查仓库用的管理 token 环境变量名；仅 HTTPS 目标可设置，未设置时管理 token 与当前目标 `tokenEnv` 相同
+- `ownerEnv`：该目标的 owner 环境变量名；设置后从对应环境变量读取，未设置则走全局 owner 推断规则
+- `repositoryEnv`：该目标的仓库名环境变量名；设置后从对应环境变量读取，未设置则走全局仓库名推断规则
+- `owner` / `repository`：直接写死该目标的组织/仓库名；优先级高于环境变量名配置
+- `ownerType`：可选，`user`（个人用户空间）或 `org`（组织）；未设置时各 provider 会按目标 host 调用对应 git 服务 API 自动推断 owner 属于用户还是组织，不依赖配置写死；探测无法判断时才回退到名称启发式（owner 含 `/` 视为组织）。当前只同步已存在仓库，该字段保留供后续按 owner 类型检查仓库使用。
+
+目标只支持上述四种写法；字符串写法和 `target` / `url` / `tokenVar` 等旧字段不再兼容。
+
+目标只写 host（或 host + owner），脚本按当前组织名和仓库名自动推断，不支持完整仓库 URL（例如 `https://host/owner/repo.git`）。
+
+HTTPS 目标必须显式写出完整 token 环境变量名，脚本按该名称读取并注入 credential store，不做默认推断；ssh 目标只依赖调用方私钥，不读取 token。
+在 CNB 流水线中，这些变量由 `imports` 从密钥仓库注入，任务脚本可直接使用；无需在命令前重复 `VAR="${VAR}"` 导出。
+
+`cnb/mirror.yml` 的默认目标已设为 github / gitee / cnb.build，分别使用 `GITHUB_TOKEN` / `GITEE_TOKEN` / `CNB_BUILD_TOKEN`；三个变量由 `imports` 从密钥仓库注入。
+
+[source,shell script]
+----
+# 按目标指定 token、owner、repository 的环境变量名
+DESTINATIONS='[{"host":"https://github.com","tokenEnv":"GH_TOKEN","ownerEnv":"GH_OWNER","repositoryEnv":"GH_REPO"},{"host":"git@gitee.com"}]' \
+  GH_TOKEN=xxx GH_OWNER=team1 GH_REPO=repo1 node operation/mirror/node/mirror.js
+----
+
+owner/repository 的优先级：目标里的显式值 → 目标里的 `ownerEnv` / `repositoryEnv` 指定变量 → 全局 `OWNER` / `REPOSITORY` → `OWNER_ENV` / `REPOSITORY_ENV` 指定变量 → 常见 runner 环境变量 → `SOURCE` 回退。
+
+== Provider 与版本
+
+脚本按 host 自动识别 provider，并按目标 host 调用各服务 API 检查仓库是否存在（`ownerType` 显式指定 `user` / `org` 时按此选择；未设置时按目标 host 自动探测 owner 类型，探测失败无法判断时才回退到名称启发式）。各服务检查仓库的接口：
+
+- `cnb.cool` / `cnb.build` → cnb，默认 `v1`；用户空间与组织共用 `POST /{owner}/-/repos`
+- `github.com` → github，默认 `v3`（`x-github-api-version: 2022-11-28`）；检查 `GET /repos/{owner}/{repo}`
+- `gitlab.com` → gitlab，默认 `v4`；检查 `GET /projects/{owner%2Frepo}`
+- `gitee.com` → gitee，默认 `v5`；检查 `GET /repos/{owner}/{repo}`
+- `gitcode.com` → gitcode，默认 `v5`；API 走 `https://api.atomgit.com/api/v5`，认证使用 `access_token` query 参数
+- `atomgit.com` → atomgit，默认 `v5`；与 GitCode 共用同一业务 API
+- 其它 host → 探测 `/api/v1/version`，命中按 gitea；否则按 gitea 默认策略处理；gitea 检查 `GET /repos/{owner}/{repo}`
+
+可用环境变量覆盖：
+
+- `PROVIDER`：强制 provider 名：`cnb` / `github` / `gitlab` / `gitee` / `gitea` / `gitcode` / `atomgit`
+- `PROVIDER_VERSION`：全局版本覆盖；`PROVIDER_VERSION_<PROVIDER>` 单独覆盖，例如 `PROVIDER_VERSION_GITHUB=2022-11-28`
+- `CNB_API_ENDPOINT`：CNB API 地址；仅当其 host 与目标 host 一致时才采用，否则按目标 host 使用 `https://api.<host>`。CNB 构建环境默认已提供该变量（指向 runner 所在实例），因此同时同步 `cnb.cool` / `cnb.build` 时，每个目标仍会访问各自实例的 API
+- `ENSURE_REPOSITORY`：保留兼容，当前只同步已存在仓库，不再自动创建；仓库不存在时记 ERROR 日志并跳过该目标
+- `REPO_VISIBILITY`：保留兼容，当前不自动创建仓库
+
+注意：管理 token 只从目标对象的 `manageTokenEnv` 指定的环境变量读取，没有通用 `MANAGE_TOKEN` 或按 host 拼接的默认变量；未配置时管理 token 与当前 HTTPS 目标的 `tokenEnv` 相同。当前**只同步已存在的仓库**：HTTPS 目标在仓库不存在时会记一条 ERROR 级别日志并跳过该目标，不尝试自动创建；随后继续同步其余目标。各目标相互独立：任一目标的仓库检查失败、推送失败（含 `git push` 非零退出）都被单独捕获，错误写入 ERROR 日志后继续下一个目标，不会中断整体同步。全部目标处理完后，若有失败目标则设置非零退出码。仓库查询的 404 会区分「仓库不存在」和「API 地址/路由变更」：只对仓库查询 GET 且响应体符合该服务「not found」约定的 404 视为目标尚不存在（记 ERROR 并跳过）；API 路径变更、版本错误、鉴权问题等产生的 404 或其它错误同样记 ERROR 并跳过该目标。
+
+== 其它环境变量
+
+- `SOURCE`：源仓库地址，缺省取 `origin`
+- `BRANCH`：要同步的分支，缺省依次尝试 `CNB_BRANCH`、`GITHUB_REF`、`HEAD`
+- `OWNER` / `REPOSITORY` / `OWNER_MAP`：目标侧用户名/仓库名及其映射。缺省会按 `OWNER_ENV` / `REPOSITORY_ENV` 指定的变量名读取；未指定时依次尝试 CNB (`CNB_GROUP_SLUG`/`CNB_REPO_SLUG`)、GitHub Actions (`GITHUB_REPOSITORY_OWNER`/`GITHUB_REPOSITORY`)、GitLab CI (`CI_PROJECT_NAMESPACE`/`CI_PROJECT_NAME`)、CircleCI、Bitbucket、Travis、Drone 等常见 runner 环境变量，最后回退到 `SOURCE` 里的 owner/repo。
+- `OWNER_ENV` / `REPOSITORY_ENV`：自定义 owner/repository 来源的环境变量名；例如 `OWNER_ENV=MY_ORG` 时会读取 `process.env.MY_ORG` 作为 owner。未设置时按上述默认规则推断。
+
+[source,shell script]
+----
+# 自定义 owner 环境变量名（适配自建 runner）
+OWNER_ENV=MY_ORG REPOSITORY_ENV=MY_REPO MY_ORG=team1 MY_REPO=project node operation/mirror/node/mirror.js
+----
+- `PUSH_TAGS`：默认 `true`
+- `FORCE_PUSH_DEV`：默认 `true`；仅 `dev` 及其子分支（如 `dev/foo`）在同步时加 `--force`，主分支（`master` / `main`）及其它分支始终普通 push。设为 `false` 可关闭 dev 强推
+- `HOSTS_MODE`：`auto`（默认）/`never`；`DNS_SERVER`：默认 `1.1.1.1`
