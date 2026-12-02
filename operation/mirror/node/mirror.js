@@ -9,7 +9,9 @@ let loadRemote
 
 async function loadRemoteFromUrl(url) {
   const Module = require('node:module')
-  const code = await (await fetch(url)).text()
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`HTTP ${response.status} loading ${url}`)
+  const code = await response.text()
   const m = new Module(url)
   m.filename = url
   m.paths = Module._nodeModulePaths('/')
@@ -75,9 +77,11 @@ async function loadDeps() {
   }
 }
 
-// 入口守卫：stdin（curl ... | node）下 require.main 不是本模块，不会重复执行；
-// 测试可通过 require 本文件拿到 run 注入依赖，不必真的连 git/网络。
-if (require.main === module) {
+// 入口守卫：本地 `node mirror.js` 与 stdin `curl ... | node` 都要真正执行；
+// stdin 下 require.main 不是本模块，需用 __filename 识别。
+// 测试 require 本文件拿 run 注入依赖时两者都不满足，不会自动执行。
+const stdinEntry = typeof __filename !== 'string' || __filename.includes('[stdin]')
+if (require.main === module || stdinEntry) {
   loadDeps().then(deps => run(deps)).catch(error => {
     console.error(`ERROR: ${error.message}`)
     process.exit(1)

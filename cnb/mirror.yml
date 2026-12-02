@@ -21,15 +21,52 @@
     stages:
       - name: check-env
         script: |
+          # 自包含：不 require 本地文件，兼容跨仓库 include（当前仓库未必含 mirror 源码）。
           node -e '
-          const { readDestinations } = require("./operation/mirror/node/lib/runtime/destinations")
-          const destinations = readDestinations(process.env)
+          const parseObject = value => {
+            if (value && typeof value === "object") return value
+            if (typeof value !== "string" || !value.trim()) return null
+            const raw = value.trim()
+            if (raw.startsWith("{") || raw.startsWith("[")) {
+              try { return JSON.parse(raw) } catch { /* 继续按平铺格式解析 */ }
+            }
+            if (!raw.includes("=")) return null
+            const object = {}
+            for (const pair of raw.split(",")) {
+              const index = pair.indexOf("=")
+              if (index === -1) continue
+              const key = pair.slice(0, index).trim()
+              const item = pair.slice(index + 1).trim()
+              if (key) object[key] = item
+            }
+            return Object.keys(object).length ? object : null
+          }
+          const indexes = [...new Set(Object.keys(process.env)
+            .map(name => /^DESTINATIONS_(\d+)_(.+)$/.exec(name))
+            .filter(Boolean)
+            .map(match => match[1]))].sort((a, b) => Number(a) - Number(b))
+          let destinations
+          if (indexes.length) {
+            destinations = indexes.map(index => {
+              const prefix = `DESTINATIONS_${index}_`
+              const object = {}
+              for (const [name, raw] of Object.entries(process.env)) {
+                if (name.startsWith(prefix)) object[name.slice(prefix.length)] = parseObject(raw) ?? raw
+              }
+              return object
+            })
+          } else {
+            destinations = parseObject(process.env.DESTINATIONS || "")
+          }
+          const valid = item => item && typeof item === "object" && !Array.isArray(item)
+          if (!Array.isArray(destinations) || destinations.length === 0 || !destinations.every(valid)) {
+            console.error("ERROR: DESTINATIONS must be a non-empty array of destination objects")
+            process.exit(1)
+          }
           const tokenVars = destinations
             .map(item => item.host && item.host.startsWith("https://") ? item.tokenEnv : "")
             .filter(name => typeof name === "string" && name)
-          const missing = [...new Set(tokenVars
-            .filter(Boolean)
-            .filter(name => !process.env[name]))]
+          const missing = [...new Set(tokenVars.filter(Boolean).filter(name => !process.env[name]))]
           if (missing.length) {
             console.error(`ERROR: missing token env vars: ${missing.join(", ")}`)
             process.exit(1)
@@ -39,15 +76,36 @@
       - name: mirror
         script: |
           # 同步范围 = 当前分支 + tags，由脚本自动识别 CNB_BRANCH/HEAD
-          # 本地优先用当前分支脚本，远程兜底用 master 脚本
+          # 加载顺序：本地脚本 → 完整源码包解压执行 → 单文件 stdin 兜底。
+          # 源码包让 mirror.js 的相对 require 全部落在真实文件上；仅当它不可用时才回退 stdin，
+          # 入口守卫已兼容 [stdin]，脚本会真正执行而不是静默退出。
           # imports 注入的环境变量会直接传入脚本，无需重复导出
           if [ -f "operation/mirror/node/mirror.js" ]; then
             echo "use local script: operation/mirror/node/mirror.js"
             node operation/mirror/node/mirror.js
-          else
-            echo "use remote script: mirror.js"
-            curl -sL https://github.com/cc332030/git/raw/master/operation/mirror/node/mirror.js | node
+            exit $?
           fi
+
+          tmp_dir=$(mktemp -d)
+          trap 'rm -rf "$tmp_dir"' EXIT
+          archive_url="${MIRROR_SOURCE_ARCHIVE_URL:-https://codeload.github.com/cc332030/git/tar.gz/refs/heads/master}"
+          echo "use remote archive: $archive_url"
+          if curl -fsSL "$archive_url" -o "$tmp_dir/mirror-src.tar.gz"; then
+            if tar -xzf "$tmp_dir/mirror-src.tar.gz" -C "$tmp_dir"; then
+              mirror_entry=$(find "$tmp_dir" -type f -path '*/operation/mirror/node/mirror.js' | head -n 1)
+              if [ -n "$mirror_entry" ]; then
+                echo "use archive script: $mirror_entry"
+                node "$mirror_entry"
+                exit $?
+              fi
+            fi
+          fi
+
+          # 单文件 stdin 兜底：入口识别 [stdin] 并真正执行，模块从 module_base 加载
+          echo "archive load failed, fallback to single-file remote script"
+          module_base="${MIRROR_MODULE_BASE_URL:-https://github.com/cc332030/git/raw/master/operation/mirror/node/}"
+          curl -fsSL "${module_base%/}/mirror.js" -o "$tmp_dir/mirror.js" || exit 1
+          cat "$tmp_dir/mirror.js" | node
 
 "(main|master|dev)":
   push:

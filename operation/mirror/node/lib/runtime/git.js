@@ -1,9 +1,13 @@
 const { execFileSync } = require('child_process')
 
-function git(args, { allowFailure = false } = {}) {
+// git push / pull 等数据操作走 git CLI，可能传输大量对象，给 1 分钟超时。
+const DATA_OPERATION_TIMEOUT_MS = 60_000
+
+function git(args, { allowFailure = false, timeoutMs = DATA_OPERATION_TIMEOUT_MS } = {}) {
   try {
     return execFileSync('git', args, {
       encoding: 'utf8',
+      timeout: timeoutMs,
       stdio: ['ignore', 'pipe', allowFailure ? 'ignore' : 'inherit']
     }).trim()
   } catch (error) {
@@ -14,4 +18,4 @@ function git(args, { allowFailure = false } = {}) {
   }
 }
 
-module.exports = { git }
+module.exports = { git, DATA_OPERATION_TIMEOUT_MS }

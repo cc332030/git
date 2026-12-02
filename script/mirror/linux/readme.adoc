@@ -35,4 +35,12 @@ curl -sL https://github.com/cc332030/git/raw/master/script/mirror/linux/push-git
 node operation/mirror/node/mirror.js
 ----
 
-远程兜底入口：`curl -sL https://github.com/cc332030/git/raw/master/operation/mirror/node/mirror.js | node`
+跨仓库引用时优先从 `MIRROR_SOURCE_ARCHIVE_URL` 下载完整源码包再执行 `mirror.js`；仅当源码包不可用时，才回退到单文件远程加载。手动走 stdin 兜底时，入口守卫已兼容 `[stdin]`，脚本会真正执行，但需要同时设置 `MIRROR_MODULE_BASE_URL` 指向模块根路径，否则相对 `require` 仍会失败：
+
+[source,shell script]
+----
+MIRROR_MODULE_BASE_URL=https://github.com/cc332030/git/raw/master/operation/mirror/node/ \
+  curl -sL https://github.com/cc332030/git/raw/master/operation/mirror/node/mirror.js | node
+----
+
+详见 `../node/readme.adoc`。
