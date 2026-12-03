@@ -14,21 +14,32 @@ const destination = 'https://github.com/c332030/git.git'
 // dev：带 --force
 assert.deepEqual(
   pushRefspec('dev', { destination, force: true }),
-  ['push', '--progress', '--porcelain', '--force', destination, 'HEAD:refs/heads/dev']
+  ['push', '--quiet', '--porcelain', '--force', destination, 'HEAD:refs/heads/dev']
 )
 assert.deepEqual(
   pushTagsArgs(destination, { force: true }),
-  ['push', '--progress', '--porcelain', '--force', destination, '--tags']
+  ['push', '--quiet', '--porcelain', '--force', destination, '--tags']
 )
 
 // master：不带 --force
 assert.deepEqual(
   pushRefspec('master', { destination, force: false }),
-  ['push', '--progress', '--porcelain', destination, 'HEAD:refs/heads/master']
+  ['push', '--quiet', '--porcelain', destination, 'HEAD:refs/heads/master']
 )
 assert.deepEqual(
   pushTagsArgs(destination, { force: false }),
-  ['push', '--progress', '--porcelain', destination, '--tags']
+  ['push', '--quiet', '--porcelain', destination, '--tags']
 )
+
+// 回归：CI 日志里 git push 的逐行进度（--progress）会淹没结果输出，
+// 必须保持关闭；--quiet 抑制进度，porcelain 仍提供结果摘要。
+for (const args of [
+  pushRefspec('main', { destination, force: false }),
+  pushRefspec('dev', { destination, force: true }),
+  pushTagsArgs(destination, { force: false })
+]) {
+  assert.equal(args.includes('--progress'), false, `unexpected --progress in: ${args.join(' ')}`)
+  assert.equal(args.includes('--quiet'), true, `missing --quiet in: ${args.join(' ')}`)
+}
 
 console.log('push-options: ok')

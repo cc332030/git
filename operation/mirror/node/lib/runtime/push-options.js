@@ -6,14 +6,14 @@ function isForcePushBranch(branch) {
 }
 
 function pushRefspec(branch, options = {}) {
-  const args = ['push', '--progress', '--porcelain']
+  const args = ['push', '--quiet', '--porcelain']
   if (options.force) args.push('--force')
   args.push(options.destination, `HEAD:refs/heads/${branch}`)
   return args
 }
 
 function pushTagsArgs(destination, options = {}) {
-  const args = ['push', '--progress', '--porcelain']
+  const args = ['push', '--quiet', '--porcelain']
   if (options.force) args.push('--force')
   args.push(destination, '--tags')
   return args

@@ -7,7 +7,7 @@ assert.equal(pushOptions.isForcePushBranch('dev/feature'), true)
 assert.equal(pushOptions.isForcePushBranch('master'), false)
 assert.deepEqual(
   pushOptions.pushRefspec('dev', { destination: 'https://x/y.git', force: true }),
-  ['push', '--progress', '--porcelain', '--force', 'https://x/y.git', 'HEAD:refs/heads/dev']
+  ['push', '--quiet', '--porcelain', '--force', 'https://x/y.git', 'HEAD:refs/heads/dev']
 )
 
 const mirrorSource = require('node:fs').readFileSync(
