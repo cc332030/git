@@ -1,7 +1,7 @@
 const { BaseProvider } = require('../base-provider')
-const { MirrorError, RepositoryNotFoundError } = require('../errors')
+const { MirrorError } = require('../errors')
 const { ownerTypeFromProbe, ownerTypeFromUserType } = require('../owner-type')
-const { TOKEN_PLACEHOLDER } = require('../runtime/credentials')
+const { tokenQuery } = require('../runtime/credentials')
 
 // AtomGit / GitCode 公开实例共用业务 API：https://api.atomgit.com/api/v5。
 // 认证走 query.access_token 占位符；真实 token 只在 request() 注入。
@@ -17,11 +17,7 @@ class AtomgitProvider extends BaseProvider {
   }
 
   apiUrl(pathname, params = {}) {
-    const pairs = [`access_token=${TOKEN_PLACEHOLDER}`]
-    for (const [key, value] of Object.entries(params)) {
-      pairs.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
-    }
-    return `https://api.atomgit.com/api/${this.version}${pathname}?${pairs.join('&')}`
+    return `https://api.atomgit.com/api/${this.version}${pathname}?${tokenQuery(params)}`
   }
 
   isRepositoryLookupResponse(body) {
@@ -37,11 +33,7 @@ class AtomgitProvider extends BaseProvider {
   // 按 AtomGit/GitCode 公开 API 探测 owner 类型。
   async detectOwnerType(owner) {
     const name = encodeURIComponent(owner)
-    const userProbe = await this.probe(this.apiUrl(`/users/${name}`))
-    const fromType = ownerTypeFromUserType(userProbe && userProbe.json)
-    if (fromType) return fromType
-    const orgProbe = await this.probe(this.apiUrl(`/orgs/${name}`))
-    return ownerTypeFromProbe(this.exists(userProbe), this.exists(orgProbe))
+    return this.probeUserAndOrg(this.apiUrl(`/users/${name}`), this.apiUrl(`/orgs/${name}`))
   }
 
   async checkRepository({ owner, repository }) {
@@ -53,13 +45,6 @@ class AtomgitProvider extends BaseProvider {
     const url = this.apiUrl(`/repos/${path}`)
     await this.request(url, this.authOptions({ expectJson: false })).catch(error => {
       throw this.normalizeRepositoryLookupError(error, url)
-    })
-  }
-
-  async ensureRepository({ owner, repository, visibility = 'private', ownerType } = {}) {
-    await this.checkRepository({ owner, repository }).catch(async error => {
-      if (!(error instanceof RepositoryNotFoundError)) throw error
-      await this.createRepository({ owner, repository, visibility, ownerType })
     })
   }
 

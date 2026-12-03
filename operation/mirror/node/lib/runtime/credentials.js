@@ -7,6 +7,15 @@ const { MirrorError } = require('../errors')
 // 占位符只出现在字符串里，永远不是真实 token。真实值在调用瞬间才解析注入。
 const TOKEN_PLACEHOLDER = '${MIRROR_TOKEN}'
 
+// 构造带 access_token 占位符的 query；Gitee/AtomGit 的 API 都走这一形态。
+function tokenQuery(params = {}) {
+  const pairs = [`access_token=${TOKEN_PLACEHOLDER}`]
+  for (const [key, value] of Object.entries(params)) {
+    pairs.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+  }
+  return pairs.join('&')
+}
+
 function resolveToken(env, envName) {
   const token = envName ? env(envName) : ''
   if (!token) throw new MirrorError(`environment variable ${envName || '(unset)'} is empty`)
@@ -67,4 +76,4 @@ const helperScript = [
   '  "$host_port" "${username:-oauth2}" "$token"'
 ].join('\n') + '\n'
 
-module.exports = { writeCredentials, resolveToken, TOKEN_PLACEHOLDER, helperScript, MAP_FILE }
+module.exports = { writeCredentials, resolveToken, TOKEN_PLACEHOLDER, tokenQuery, helperScript, MAP_FILE }

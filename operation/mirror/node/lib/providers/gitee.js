@@ -1,5 +1,5 @@
 const { BaseProvider } = require('../base-provider')
-const { MirrorError, RepositoryNotFoundError } = require('../errors')
+const { MirrorError } = require('../errors')
 const { ownerTypeFromProbe, ownerTypeFromUserType } = require('../owner-type')
 
 class GiteeProvider extends BaseProvider {
@@ -27,11 +27,10 @@ class GiteeProvider extends BaseProvider {
   async detectOwnerType(owner) {
     const name = encodeURIComponent(owner)
     const suffix = this.hasToken() ? this.authenticatedPath('') : ''
-    const userProbe = await this.probe(`${this.apiUrl(`/users/${name}`)}${suffix}`)
-    const fromType = ownerTypeFromUserType(userProbe && userProbe.json)
-    if (fromType) return fromType
-    const orgProbe = await this.probe(`${this.apiUrl(`/orgs/${name}`)}${suffix}`)
-    return ownerTypeFromProbe(this.exists(userProbe), this.exists(orgProbe))
+    return this.probeUserAndOrg(
+      `${this.apiUrl(`/users/${name}`)}${suffix}`,
+      `${this.apiUrl(`/orgs/${name}`)}${suffix}`
+    )
   }
 
   async checkRepository({ owner, repository }) {
@@ -40,13 +39,6 @@ class GiteeProvider extends BaseProvider {
     const url = `${this.apiUrl(`/repos/${owner}/${repository}`)}${this.authenticatedPath('')}`
     await this.request(url, this.authOptions({ expectJson: false })).catch(error => {
       throw this.normalizeRepositoryLookupError(error, url)
-    })
-  }
-
-  async ensureRepository({ owner, repository, visibility = 'private', ownerType } = {}) {
-    await this.checkRepository({ owner, repository }).catch(async error => {
-      if (!(error instanceof RepositoryNotFoundError)) throw error
-      await this.createRepository({ owner, repository, visibility, ownerType })
     })
   }
 

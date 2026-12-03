@@ -14,6 +14,11 @@ function loadDeps() {
   const destinationsMod = require('./lib/runtime/destinations')
   const pushOptions = require('./lib/runtime/push-options')
   const logger = require('./lib/runtime/logger')
+  const source = require('./lib/runtime/source')
+  const branch = require('./lib/runtime/branch')
+  const owner = require('./lib/runtime/owner')
+  const targets = require('./lib/runtime/targets')
+  const { env, truthy } = require('./lib/runtime/context')
   return {
     MirrorError: errors.MirrorError,
     urls,
@@ -24,148 +29,80 @@ function loadDeps() {
     hosts,
     readDestinations: destinationsMod.readDestinations,
     pushOptions,
-    logError: logger.logError
+    logError: logger.logError,
+    source,
+    branch,
+    owner,
+    targets,
+    env,
+    truthy
   }
 }
 
 function run(deps) {
-const { MirrorError } = deps
-const { parseGitUrl, destinationUrl, parseDestination } = deps.urls
+// 测试注入可只覆盖被 mock 的依赖；未覆盖的辅助模块回退到真实实现，
+// 既保持既有用例的注入形状不变，也让生产路径无需重复声明每个模块。
+const defaults = loadDeps()
+deps = { ...defaults, ...deps }
+const { env, truthy } = deps
+const { destinationUrl } = deps.urls
 const { request } = deps
 const { detectProvider } = deps.registry
 const { git } = deps
 const { writeCredentials } = deps.credentials
 const { writeHosts } = deps.hosts
 const { logError, pushOptions } = deps
+const { resolveSource } = deps.source
+const { resolveBranch } = deps.branch
+const { currentOwnerRepository } = deps.owner
+const { resolveTargets, resolveManageTokenEnv } = deps.targets
 
 const log = (...args) => console.log(...args)
-const env = (name) => process.env[name] || ''
-const truthy = (value, defaultValue = false) => {
-  if (!value) return defaultValue
-  return !['0', 'false', 'no', 'off'].includes(value.toLowerCase())
-}
 
-function resolveSource() {
-  const source = env('SOURCE') || git(['remote', 'get-url', 'origin'], { allowFailure: true })
-  if (!source) throw new MirrorError('SOURCE is empty, please set SOURCE or origin remote')
-  log(`SOURCE: ${source}`)
+async function syncTarget(target, branch) {
+  log('')
+  log(`DESTINATION: ${target.raw} (${target.scheme})`)
 
-  const parsed = parseGitUrl(source)
-  if (!parsed) throw new MirrorError(`unsupported SOURCE format: ${source}`)
-  return parsed
-}
+  const label = `${target.host} ${target.owner}/${target.repository}`
+  try {
+    if (target.scheme === 'https') {
+      const manageTokenEnv = resolveManageTokenEnv(target)
+      const provider = await detectProvider(target.host, { env, request, tokenEnv: manageTokenEnv })
+      if (truthy(env('ENSURE_REPOSITORY'), true)) {
+        await provider.ensureRepository({
+          owner: target.owner,
+          repository: target.repository,
+          ownerType: target.ownerType,
+          visibility: env('REPO_VISIBILITY') || 'private'
+        })
+      } else {
+        await provider.checkRepository({ owner: target.owner, repository: target.repository, ownerType: target.ownerType })
+      }
+    }
 
-// Common owner environment variables used by CI runners.
-const OWNER_ENV_CANDIDATES = [
-  'GITHUB_REPOSITORY_OWNER',
-  'GITHUB_REPOSITORY',
-  'CI_PROJECT_NAMESPACE',
-  'GITLAB_USER_LOGIN',
-  'CIRCLE_PROJECT_USERNAME',
-  'BITBUCKET_WORKSPACE',
-  'TRAVIS_REPO_SLUG',
-  'CI_REPO_OWNER'
-]
-
-const REPOSITORY_ENV_CANDIDATES = [
-  'GITHUB_REPOSITORY',
-  'CI_PROJECT_NAME',
-  'CIRCLE_PROJECT_REPONAME',
-  'BITBUCKET_REPO_SLUG',
-  'TRAVIS_REPO_SLUG',
-  'CI_REPO_NAME'
-]
-
-function firstEnv(names) {
-  for (const name of names) {
-    const value = env(name)
-    if (value) return value
+    const destination = destinationUrl(target)
+    writeHosts(target.host, env)
+    const force = pushOptions.isForcePushBranch(branch) && truthy(env('FORCE_PUSH_DEV'), true)
+    log(`PUSH FORCE: ${force}`)
+    git(pushOptions.pushRefspec(branch, { destination, force }))
+    if (truthy(env('PUSH_TAGS'), true)) {
+      git(pushOptions.pushTagsArgs(destination, { force }))
+    }
+  } catch (error) {
+    logError(`sync to ${label} failed, skip this target`, error)
+    return false
   }
-  return ''
-}
-
-function currentOwnerRepository(source) {
-  let owner = env('OWNER')
-  let repository = env('REPOSITORY')
-
-  if (!owner || !repository) {
-    const explicitOwnerEnv = env('OWNER_ENV')
-    const explicitRepoEnv = env('REPOSITORY_ENV')
-    const slug = env('CNB_REPO_SLUG')
-    const groupSlug = env('CNB_GROUP_SLUG')
-    const repoName = env('CNB_REPO_NAME')
-    const slugParts = slug && slug.includes('/') ? slug.split('/') : []
-
-    const runnerOwnerRaw = firstEnv(OWNER_ENV_CANDIDATES)
-    const runnerRepoRaw = firstEnv(REPOSITORY_ENV_CANDIDATES)
-    const runnerOwner = runnerOwnerRaw.split('/')[0]
-    const runnerRepo = runnerRepoRaw.includes('/') ? runnerRepoRaw.split('/').slice(1).join('/') : runnerRepoRaw
-    const ownerCandidates = [
-      explicitOwnerEnv ? env(explicitOwnerEnv) : '',
-      groupSlug,
-      slugParts[0],
-      runnerOwner,
-      source.owner
-    ]
-    const repoCandidates = [
-      explicitRepoEnv ? env(explicitRepoEnv) : '',
-      repoName,
-      slugParts[1],
-      runnerRepo,
-      source.repository
-    ]
-
-    if (!owner) owner = ownerCandidates.find(Boolean) || ''
-    if (!repository) repository = repoCandidates.find(Boolean) || ''
-  }
-
-  owner = owner.split('/')[0]
-  repository = repository.split('/').slice(-1)[0].replace(/\.git$/, '')
-  if (!owner || !repository) throw new MirrorError('unable to determine OWNER/REPOSITORY')
-
-  for (const pair of env('OWNER_MAP').split(',').filter(Boolean)) {
-    const index = pair.indexOf('=')
-    if (index === -1) continue
-    if (pair.slice(0, index) === owner) owner = pair.slice(index + 1)
-  }
-
-  return { owner, repository }
-}
-
-function resolveBranch() {
-  const branch = env('BRANCH') || env('CNB_BRANCH') || githubRefBranch() || git(['branch', '--show-current'], { allowFailure: true })
-  if (!branch) throw new MirrorError('unable to determine current branch, please set BRANCH/CNB_BRANCH')
-  log(`BRANCH: ${branch}`)
-  return branch
-}
-
-function githubRefBranch() {
-  const ref = env('GITHUB_REF')
-  return ref && ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ''
-}
-
-function readDestinations() {
-  return deps.readDestinations(process.env)
-}
-
-function throwEnvMissing(name) {
-  throw new MirrorError(`environment variable ${name} is required by DESTINATIONS`)
+  return true
 }
 
 async function main() {
-  const source = resolveSource()
+  const source = resolveSource({ parseGitUrl: deps.urls.parseGitUrl, git, log })
   const defaults = currentOwnerRepository(source)
-  const branch = resolveBranch()
-  const targets = readDestinations().map(item => {
-    const target = parseDestination(item, defaults)
-    const owner = target.ownerEnv
-      ? env(target.ownerEnv) || throwEnvMissing(target.ownerEnv)
-      : (target.owner || defaults.owner)
-    const repository = target.repositoryEnv
-      ? env(target.repositoryEnv) || throwEnvMissing(target.repositoryEnv)
-      : (target.repository || defaults.repository)
-    if (!owner || !repository) throw new MirrorError('unable to determine OWNER/REPOSITORY')
-    return { ...target, owner, repository }
+  const currentBranch = resolveBranch({ git, log })
+  const targets = resolveTargets({
+    readDestinations: deps.readDestinations,
+    parseDestination: deps.urls.parseDestination,
+    defaults
   })
 
   for (const target of targets) {
@@ -175,41 +112,9 @@ async function main() {
   writeCredentials(targets, env)
 
   let failed = 0
-
   // 单个目标失败不影响其它目标：每个目标独立处理，错误记日志后继续下一个。
   for (const target of targets) {
-    log('')
-    log(`DESTINATION: ${target.raw} (${target.scheme})`)
-
-    const label = `${target.host} ${target.owner}/${target.repository}`
-    try {
-      if (target.scheme === 'https') {
-        const manageTokenEnv = resolveManageTokenEnv(target)
-        const provider = await detectProvider(target.host, { env, request, tokenEnv: manageTokenEnv })
-        if (truthy(env('ENSURE_REPOSITORY'), true)) {
-          await provider.ensureRepository({
-            owner: target.owner,
-            repository: target.repository,
-            ownerType: target.ownerType,
-            visibility: env('REPO_VISIBILITY') || 'private'
-          })
-        } else {
-          await provider.checkRepository({ owner: target.owner, repository: target.repository, ownerType: target.ownerType })
-        }
-      }
-
-      const destination = destinationUrl(target)
-      writeHosts(target.host, env)
-      const force = pushOptions.isForcePushBranch(branch) && truthy(env('FORCE_PUSH_DEV'), true)
-      log(`PUSH FORCE: ${force}`)
-      git(pushOptions.pushRefspec(branch, { destination, force }))
-      if (truthy(env('PUSH_TAGS'), true)) {
-        git(pushOptions.pushTagsArgs(destination, { force }))
-      }
-    } catch (error) {
-      failed += 1
-      logError(`sync to ${label} failed, skip this target`, error)
-    }
+    if (!await syncTarget(target, currentBranch)) failed += 1
   }
 
   log('')
@@ -219,12 +124,6 @@ async function main() {
   } else {
     log('mirror successfully')
   }
-}
-
-function resolveManageTokenEnv(target) {
-  const manageTokenEnv = target.manageTokenEnv || target.tokenVar
-  if (!manageTokenEnv) throwEnvMissing(manageTokenEnv)
-  return manageTokenEnv
 }
 
 return main()

@@ -75,13 +75,6 @@ class CnbProvider extends BaseProvider {
     }
   }
 
-  async ensureRepository({ owner, repository, visibility = 'private', ownerType } = {}) {
-    await this.checkRepository({ owner, repository }).catch(async error => {
-      if (!(error instanceof RepositoryNotFoundError)) throw error
-      await this.createRepository({ owner, repository, visibility, ownerType })
-    })
-  }
-
   async createRepository({ owner, repository, visibility = 'private', ownerType } = {}) {
     if (this.version !== 'v1') throw new MirrorError(`unsupported CNB API version: ${this.version}`)
 

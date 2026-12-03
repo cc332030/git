@@ -1,5 +1,5 @@
 const { BaseProvider } = require('../base-provider')
-const { MirrorError, RepositoryNotFoundError } = require('../errors')
+const { MirrorError } = require('../errors')
 const { ownerTypeFromProbe, ownerTypeFromUserType } = require('../owner-type')
 const { authPlaceholder } = require('../base-provider')
 
@@ -21,15 +21,14 @@ class GiteaProvider extends BaseProvider {
     return { authorization: authPlaceholder('token ') }
   }
 
+  isRepositoryLookupResponse(body) {
+    return !body || /not found/i.test(body)
+  }
+
   // 按 Gitea v1 API 探测 owner 类型。
   async detectOwnerType(owner) {
     const name = encodeURIComponent(owner)
-    const headers = this.authHeaders()
-    const userProbe = await this.probe(this.apiUrl(`/users/${name}`), { headers })
-    const fromType = ownerTypeFromUserType(userProbe && userProbe.json)
-    if (fromType) return fromType
-    const orgProbe = await this.probe(this.apiUrl(`/orgs/${name}`), { headers })
-    return ownerTypeFromProbe(this.exists(userProbe), this.exists(orgProbe))
+    return this.probeUserAndOrg(this.apiUrl(`/users/${name}`), this.apiUrl(`/orgs/${name}`), this.authHeaders())
   }
 
   async checkRepository({ owner, repository }) {
@@ -38,17 +37,7 @@ class GiteaProvider extends BaseProvider {
       headers: this.authHeaders(),
       expectJson: false
     })).catch(error => {
-      if (error && error.status === 404 && error.method === 'GET' && (!error.body || /not found/i.test(error.body))) {
-        throw new RepositoryNotFoundError(url, error.body)
-      }
-      throw error
-    })
-  }
-
-  async ensureRepository({ owner, repository, visibility = 'private', ownerType } = {}) {
-    await this.checkRepository({ owner, repository }).catch(async error => {
-      if (!(error instanceof RepositoryNotFoundError)) throw error
-      await this.createRepository({ owner, repository, visibility, ownerType })
+      throw this.normalizeRepositoryLookupError(error, url)
     })
   }
 

@@ -11,7 +11,7 @@
 1. 当前仓库含 `operation/mirror/node/mirror.js` 时直接本地执行（`cnb/mirror.yml` 的 `mirror` 阶段）。
 2. 跨仓库 `include`（当前仓库无 mirror 源码）时，从 `MIRROR_SOURCE_ARCHIVE_URL` 下载完整源码包，解压后执行其中的 `mirror.js`，所有相对 `require` 都落在同一目录树的真实文件上。
 
-入口是普通本地脚本：本地 `node mirror.js` 会执行，测试 `require` 本文件不会自动触发同步。跨仓库场景只有「本地脚本」和「下载源码包执行」两条路径，没有单文件 stdin 兜底，也没有远程模块加载器。
+入口是普通本地脚本：本地 `node mirror.js` 会执行，测试 `require` 本文件不会自动触发同步；没有单文件 stdin 兜底，也没有远程模块加载器。
 
 [source,shell script]
 ----
@@ -19,16 +19,17 @@
 node operation/mirror/node/mirror.js
 ----
 
-在 `cnb/mirror.yml` 的流水线里，上述两级加载由 `mirror` 阶段自动完成；自建/镜像地址可在流水线环境变量里覆盖：
+入口 `mirror.js` 只做依赖装配与目标同步编排，运行环境解析集中在 `lib/runtime/` 下各单职责模块：
 
-[source,yaml]
-----
-env:
-  # 跨仓库时下载的完整源码包地址（含 operation/mirror/node 目录树）
-  MIRROR_SOURCE_ARCHIVE_URL: https://example.com/cc332030/git/archive/master.tar.gz
-----
+- `context.js`：统一读取环境变量（`env` / `firstEnv`）与布尔解析（`truthy`）。
+- `source.js`：解析源仓库（`SOURCE` 或 `origin`）。
+- `branch.js`：确定当前分支（`BRANCH` / `CNB_BRANCH` / `GITHUB_REF` / git）。
+- `owner.js`：推断目标侧 owner/repository（`OWNER_MAP` 映射与 SOURCE 回退）。
+- `targets.js`：解析 `DESTINATIONS` 每条目标、补齐 owner/repository 并解析管理 token 变量名。
 
-`check-env` 阶段完全自包含，直接内联解析 `DESTINATIONS`、不 require 仓库里的 JS，因此被 `include` 的仓库无需包含 mirror 源码也能通过前置校验。
+测试注入 `run(deps)` 时可只覆盖被 mock 的依赖，未覆盖模块回退到上述真实实现。
+
+`check-env` 阶段完全自包含，直接内联解析 `DESTINATIONS`、不 require 仓库里的 JS，因此被 `include` 的仓库无需包含 mirror 源码也能通过前置校验。跨仓库加载与自建镜像地址的配置见 <<跨仓库引用>>。
 
 == 目标配置
 
@@ -100,14 +101,19 @@ token 不会写进任何 URL、命令行参数、文件或者打印出来的消�
 
 == 跨仓库引用
 
-- 被 `include` 的仓库无需包含 mirror JS 源码：`mirror` 阶段会从 `MIRROR_SOURCE_ARCHIVE_URL`（默认 `cc332030/git` master 源码包）下载完整目录树，再执行其中的 `mirror.js`，所有相对 `require` 均落在真实本地文件上。
-- 源码包下载或解压失败直接报错退出，不再回退单文件脚本。
-- `MIRROR_SOURCE_ARCHIVE_URL` 必须是可匿名读取的 HTTPS 地址。
+被 `include` 的仓库无需包含 mirror JS 源码：`mirror` 阶段从 `MIRROR_SOURCE_ARCHIVE_URL`（默认 `cc332030/git` master 源码包）下载完整目录树、解压后执行其中的 `mirror.js`（见 <<运行方式>> 的两级加载）。源码包下载或解压失败直接报错退出，不再回退单文件脚本；该地址必须是可匿名读取的 HTTPS 地址。自建/镜像地址在流水线环境变量里覆盖：
+
+[source,yaml]
+----
+env:
+  # 跨仓库时下载的完整源码包地址（含 operation/mirror/node 目录树）
+  MIRROR_SOURCE_ARCHIVE_URL: https://example.com/cc332030/git/archive/master.tar.gz
+----
 
 == 其它环境变量
 
 - `SOURCE`：源仓库地址，缺省取 `origin`
-- `BRANCH`：要同步的分支，缺省依次尝试 `CNB_BRANCH`、`GITHUB_REF`、`HEAD`
+- `BRANCH`：要同步的分支，缺省依次尝试 `CNB_BRANCH`、`GITHUB_REF`（仅 `refs/heads/*` 生效）、`git branch --show-current`
 - `OWNER` / `REPOSITORY` / `OWNER_MAP`：目标侧用户名/仓库名及其映射。缺省会按 `OWNER_ENV` / `REPOSITORY_ENV` 指定的变量名读取；未指定时依次尝试 CNB (`CNB_GROUP_SLUG`/`CNB_REPO_SLUG`)、GitHub Actions (`GITHUB_REPOSITORY_OWNER`/`GITHUB_REPOSITORY`)、GitLab CI (`CI_PROJECT_NAMESPACE`/`CI_PROJECT_NAME`)、CircleCI、Bitbucket、Travis、Drone 等常见 runner 环境变量，最后回退到 `SOURCE` 里的 owner/repo。
 - `OWNER_ENV` / `REPOSITORY_ENV`：自定义 owner/repository 来源的环境变量名；例如 `OWNER_ENV=MY_ORG` 时会读取 `process.env.MY_ORG` 作为 owner。未设置时按上述默认规则推断。
 
