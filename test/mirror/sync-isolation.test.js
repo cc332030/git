@@ -89,11 +89,7 @@ async function test() {
   }
 
   const fullPathLines = consoleCapture.logs.filter(line => /^(https:\/\/|git@)/.test(line))
-  assert.deepEqual(fullPathLines, [
-    'https://a.example.com/cc332030/git.git',
-    'https://b.example.com/cc332030/git.git',
-    'https://c.example.com/cc332030/git.git'
-  ], 'each destination full path should be printed in order')
+  assert.deepEqual(fullPathLines, [], 'destination full paths should not be printed')
 
   // a 缺仓但建仓成功，应正常推送。
   assert.ok(pushed.some(url => url.includes('a.example.com')), 'created repo should be pushed')

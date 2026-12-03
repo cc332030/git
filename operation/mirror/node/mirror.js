@@ -105,10 +105,6 @@ async function main() {
     defaults
   })
 
-  for (const target of targets) {
-    log(destinationUrl(target))
-  }
-
   writeCredentials(targets, env)
 
   let failed = 0
