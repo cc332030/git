@@ -1,4 +1,4 @@
-const { MirrorError, RepositoryNotFoundError } = require('../errors')
+const { MirrorError } = require('../errors')
 const { ownerTypeFromProbe, ownerTypeFromUserType } = require('../owner-type')
 const { BaseProvider, authPlaceholder } = require('../base-provider')
 
@@ -39,11 +39,7 @@ class GithubProvider extends BaseProvider {
   // 但响应体 type 字段能区分；type 缺失时再用 /orgs/{owner} 的存在性判断。
   async detectOwnerType(owner) {
     const name = encodeURIComponent(owner)
-    const userProbe = await this.probe(this.apiUrl(`/users/${name}`), { headers: this.authHeaders() })
-    const fromType = ownerTypeFromUserType(userProbe && userProbe.json)
-    if (fromType) return fromType
-    const orgProbe = await this.probe(this.apiUrl(`/orgs/${name}`), { headers: this.authHeaders() })
-    return ownerTypeFromProbe(this.exists(userProbe), this.exists(orgProbe))
+    return this.probeUserAndOrg(this.apiUrl(`/users/${name}`), this.apiUrl(`/orgs/${name}`), this.authHeaders())
   }
 
   async checkRepository({ owner, repository }) {
@@ -57,13 +53,6 @@ class GithubProvider extends BaseProvider {
       expectJson: false
     })).catch(error => {
       throw this.normalizeRepositoryLookupError(error, url)
-    })
-  }
-
-  async ensureRepository({ owner, repository, visibility = 'private', ownerType } = {}) {
-    await this.checkRepository({ owner, repository }).catch(async error => {
-      if (!(error instanceof RepositoryNotFoundError)) throw error
-      await this.createRepository({ owner, repository, visibility, ownerType })
     })
   }
 

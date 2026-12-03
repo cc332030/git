@@ -1,5 +1,5 @@
 const { BaseProvider } = require('../base-provider')
-const { MirrorError, RepositoryNotFoundError } = require('../errors')
+const { MirrorError } = require('../errors')
 const { ownerTypeFromProbe } = require('../owner-type')
 const { TOKEN_PLACEHOLDER } = require('../runtime/credentials')
 
@@ -48,13 +48,6 @@ class GitlabProvider extends BaseProvider {
       expectJson: false
     })).catch(error => {
       throw this.normalizeRepositoryLookupError(error, url)
-    })
-  }
-
-  async ensureRepository({ owner, repository, visibility = 'private', ownerType } = {}) {
-    await this.checkRepository({ owner, repository }).catch(async error => {
-      if (!(error instanceof RepositoryNotFoundError)) throw error
-      await this.createRepository({ owner, repository, visibility, ownerType })
     })
   }
 

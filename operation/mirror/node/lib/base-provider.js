@@ -1,6 +1,6 @@
 const { MirrorError, RepositoryNotFoundError } = require('./errors')
-const { TOKEN_PLACEHOLDER } = require('./runtime/credentials')
-const { explicitOwnerType } = require('./owner-type')
+const { TOKEN_PLACEHOLDER, tokenQuery } = require('./runtime/credentials')
+const { explicitOwnerType, ownerTypeFromProbe, ownerTypeFromUserType } = require('./owner-type')
 
 // provider 只持有 token 的环境变量名（tokenEnv），不持有 token 值。
 // 真实 token 只在 request() 调用的瞬间由环境变量解析注入，provider 的 url/headers
@@ -37,20 +37,25 @@ class BaseProvider {
     return { tokenEnv: this.tokenEnv, env: this.env, ...extra }
   }
 
-  // 某些 provider（Gitee/AtomGit）的 API 只接受 query token。这里用占位符构造 URL，
-  // 真实 token 在 request 内部注入；URL 字符串本身永远不含明文。
+  // 某些 provider（Gitee/AtomGit）的 API 只接受 query token。这里用占位符构造带
+  // access_token 的 URL；真实 token 在 request 内部注入，URL 字符串永远不含明文。
   authenticatedPath(pathname, params = {}) {
-    const parts = [`access_token=${TOKEN_PLACEHOLDER}`]
-    for (const [key, value] of Object.entries(params)) {
-      parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
-    }
-    const query = parts.join('&')
-    return query ? `${pathname}?${query}` : pathname
+    return `${pathname}?${tokenQuery(params)}`
+  }
+
+  // 探测用户/组织端点的模板：各 provider 只需给出两个 URL 及可选 headers。
+  // 结果视为「待验证信号」：先按响应 type 字段判型，再用端点存在性判型。
+  async probeUserAndOrg(userUrl, orgUrl, headers = {}) {
+    const userProbe = await this.probe(userUrl, { headers })
+    const fromType = ownerTypeFromUserType(userProbe && userProbe.json)
+    if (fromType) return fromType
+    const orgProbe = await this.probe(orgUrl, { headers })
+    return ownerTypeFromProbe(this.exists(userProbe), this.exists(orgProbe))
   }
 
   // 每个 provider 覆盖这里给出检测方式：默认按 owner 名称启发式，不写死具体 owner。
   // 返回 'user' / 'org' / ''（表示只能回退）。
-  detectOwnerType() {
+  async detectOwnerType() {
     return ''
   }
 
@@ -112,8 +117,13 @@ class BaseProvider {
     throw new MirrorError(`${this.constructor.name} does not support repository lookup`)
   }
 
-  async ensureRepository() {
-    throw new MirrorError(`${this.constructor.name} does not support repository management`)
+  // 通用「仓库不存在则创建」流程：checkRepository 由各 provider 实现，
+  // 404 的「不存在」语义由 isRepositoryLookupResponse 判定后统一归一化。
+  async ensureRepository({ owner, repository, visibility = 'private', ownerType } = {}) {
+    await this.checkRepository({ owner, repository }).catch(async error => {
+      if (!(error instanceof RepositoryNotFoundError)) throw error
+      await this.createRepository({ owner, repository, visibility, ownerType })
+    })
   }
 
   authHeaders() {
