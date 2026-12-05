@@ -29,6 +29,10 @@ node operation/mirror/node/mirror.js
 
 测试注入 `run(deps)` 时可只覆盖被 mock 的依赖，未覆盖模块回退到上述真实实现。
 
+错误输出由 `lib/runtime/logger.js` 统一处理：除一行摘要外，还会打印错误类型、退出状态（`status` / `signal`）、
+`git push --porcelain` 的 `stdout` / `stderr` 明细以及完整 `stack`，方便排查推送被拒等失败；
+输出前会对 token、URL 内嵌凭据和 `password=` 做脱敏，避免明文进入日志。
+
 `check-env` 阶段完全自包含，直接内联解析 `DESTINATIONS`、不 require 仓库里的 JS，因此被 `include` 的仓库无需包含 mirror 源码也能通过前置校验。跨仓库加载与自建镜像地址的配置见 <<跨仓库引用>>。
 
 == 目标配置
