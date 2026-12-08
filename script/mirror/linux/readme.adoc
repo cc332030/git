@@ -35,4 +35,4 @@ curl -sL https://github.com/cc332030/git/raw/master/script/mirror/linux/push-git
 node operation/mirror/node/mirror.js
 ----
 
-跨仓库引用时从 `MIRROR_SOURCE_ARCHIVE_URL` 下载完整源码包，解压后执行其中的 `mirror.js`，所有相对 `require` 都落在真实本地文件上；下载或解压失败直接报错退出，不再回退单文件远程加载。详见 `../node/readme.adoc`。
+跨仓库引用时用 `git clone --depth 1` 浅克隆完整源码，执行其中的 `mirror.js`，所有相对 `require` 都落在真实本地文件上；克隆失败直接报错退出，不再回退单文件远程加载。源码仓与引用分别由 `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF` 覆盖。详见 `../node/readme.adoc`。

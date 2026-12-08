@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // 纯本地模块化入口：所有依赖通过相对 require 从同目录树加载。
-// 跨仓库 include 时由 cnb/mirror.yml 下载完整源码包、解压后执行本文件，
+// 跨仓库 include 时由 cnb/mirror.yml 浅克隆完整源码后执行本文件，
 // 因此相对 require 始终落在真实本地文件上，无需 stdin/远程模块加载兼容层。
 function loadDeps() {
   const errors = require('./lib/errors')

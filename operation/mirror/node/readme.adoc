@@ -9,7 +9,7 @@
 在 CNB 流水线里执行时按以下顺序加载脚本，优先用真实本地文件，保证相对 `require` 不失效：
 
 1. 当前仓库含 `operation/mirror/node/mirror.js` 时直接本地执行（`cnb/mirror.yml` 的 `mirror` 阶段）。
-2. 跨仓库 `include`（当前仓库无 mirror 源码）时，从 `MIRROR_SOURCE_ARCHIVE_URL` 下载完整源码包，解压后执行其中的 `mirror.js`，所有相对 `require` 都落在同一目录树的真实文件上。
+2. 跨仓库 `include`（当前仓库无 mirror 源码）时，用 `git clone --depth 1` 浅克隆完整源码，执行其中的 `mirror.js`，所有相对 `require` 都落在同一目录树的真实文件上。
 
 入口是普通本地脚本：本地 `node mirror.js` 会执行，测试 `require` 本文件不会自动触发同步；没有单文件 stdin 兜底，也没有远程模块加载器。
 
@@ -105,13 +105,15 @@ token 不会写进任何 URL、命令行参数、文件或者打印出来的消�
 
 == 跨仓库引用
 
-被 `include` 的仓库无需包含 mirror JS 源码：`mirror` 阶段从 `MIRROR_SOURCE_ARCHIVE_URL`（默认 `cc332030/git` master 源码包）下载完整目录树、解压后执行其中的 `mirror.js`（见 <<运行方式>> 的两级加载）。源码包下载或解压失败直接报错退出，不再回退单文件脚本；该地址必须是可匿名读取的 HTTPS 地址。自建/镜像地址在流水线环境变量里覆盖：
+被 `include` 的仓库无需包含 mirror JS 源码：`mirror` 阶段用 `git clone --depth 1` 浅克隆 `cc332030/git` 的 master 源码，执行其中的 `mirror.js`（见 <<运行方式>> 的两级加载）。克隆失败直接报错退出，不再回退单文件脚本；源码仓与引用分别由 `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF` 覆盖，自建/镜像地址在流水线环境变量里配置：
 
 [source,yaml]
 ----
 env:
-  # 跨仓库时下载的完整源码包地址（含 operation/mirror/node 目录树）
-  MIRROR_SOURCE_ARCHIVE_URL: https://example.com/cc332030/git/archive/master.tar.gz
+  # 跨仓库时浅克隆的源码仓库地址（含 operation/mirror/node 目录树）
+  MIRROR_SOURCE_REPO: https://example.com/cc332030/git.git
+  # 可选的分支/标签/提交引用，默认 master
+  MIRROR_SOURCE_REF: master
 ----
 
 == 其它环境变量
