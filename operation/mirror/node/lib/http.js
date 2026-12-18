@@ -1,9 +1,16 @@
 const { HttpError, MirrorError } = require('./errors')
 const { TOKEN_PLACEHOLDER, resolveToken } = require('./runtime/credentials')
 
-// HTTP 调用只用于各 provider 的管理 API（探测 owner、检查仓库是否存在）。
-// 管理接口应快速响应，超时过长会让失败的 API 拖住同步；统一默认 3s，可由调用方显式覆盖。
-const MANAGE_REQUEST_TIMEOUT_MS = 3000
+// HTTP 管理接口（owner 探测、仓库检查/创建）：公网 API 偶有数秒级抖动。
+// 默认给 30s，可由 MIRROR_HTTP_TIMEOUT_MS 或单次 timeoutMs 覆盖。
+const DEFAULT_MANAGE_REQUEST_TIMEOUT_MS = 30_000
+
+function manageRequestTimeoutMs(env = name => process.env[name] || '') {
+  const raw = env('MIRROR_HTTP_TIMEOUT_MS')
+  if (!raw) return DEFAULT_MANAGE_REQUEST_TIMEOUT_MS
+  const value = Number(raw)
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_MANAGE_REQUEST_TIMEOUT_MS
+}
 
 function parseBody(text) {
   if (!text) return null
@@ -15,7 +22,7 @@ function parseBody(text) {
 }
 
 // 结构化注入：url/headers/body 里只允许出现占位符，真实 token 在 fetch 调用瞬间
-// 从环境变量读取并替换。请求对象与日志里只有占位符或变量名，不会有明文 token。
+// 从环境变量读取并替换。请求对象与日志里只有占位符，不会有明文 token。
 function bindRequest(url, options, env) {
   const tokenEnv = options.tokenEnv || ''
   const headers = { ...options.headers }
@@ -27,8 +34,8 @@ function bindRequest(url, options, env) {
   }
 
   const boundUrl = inject(url)
-  for (const key of Object.keys(headers)) {
-    headers[key] = inject(headers[key])
+  for (const [name, value] of Object.entries(headers)) {
+    headers[name] = inject(value)
   }
   if (body !== undefined && typeof body === 'object') {
     body = JSON.parse(inject(JSON.stringify(body)))
@@ -36,10 +43,11 @@ function bindRequest(url, options, env) {
   return { url: boundUrl, headers, body }
 }
 
-async function request(url, { method = 'GET', headers = {}, body, timeoutMs = MANAGE_REQUEST_TIMEOUT_MS, expectJson = true, tokenEnv = '', env = name => process.env[name] || '' } = {}) {
+async function request(url, { method = 'GET', headers = {}, body, timeoutMs, expectJson = true, tokenEnv = '', env = name => process.env[name] || '' } = {}) {
   const bound = bindRequest(url, { headers, body, tokenEnv }, env)
+  const effectiveTimeoutMs = timeoutMs ?? manageRequestTimeoutMs(env)
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs)
   let response
 
   try {
@@ -64,4 +72,4 @@ async function request(url, { method = 'GET', headers = {}, body, timeoutMs = MA
   return json
 }
 
-module.exports = { request, bindRequest, MANAGE_REQUEST_TIMEOUT_MS }
+module.exports = { request, bindRequest, DEFAULT_MANAGE_REQUEST_TIMEOUT_MS, manageRequestTimeoutMs }
