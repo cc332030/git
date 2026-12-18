@@ -99,8 +99,9 @@ token 不会写进任何 URL、命令行参数、文件或者打印出来的消�
 
 == 超时配置
 
-- HTTP 管理接口（owner 探测、仓库检查）：默认 `3s` 超时，由 `lib/http.js` 的 `MANAGE_REQUEST_TIMEOUT_MS` 控制；provider 的 API 调用统一使用该默认值。
-- git 数据接口（push / pull）：默认 `1min` 超时，由 `lib/runtime/git.js` 的 `DATA_OPERATION_TIMEOUT_MS` 控制，避免大数据量同步无限期挂起。
+- HTTP 管理接口（owner 探测、仓库检查/创建）：默认 `30s` 超时，由 `lib/http.js` 的 `DEFAULT_MANAGE_REQUEST_TIMEOUT_MS` 控制；provider 的 API 调用统一使用该默认值。
+- git 数据接口（push / pull）：默认 `5min` 超时，由 `lib/runtime/git.js` 的 `DEFAULT_DATA_OPERATION_TIMEOUT_MS` 控制，避免大数据量同步无限期挂起，也兼容公网推送的偶发慢速。
+- 全局覆盖：`MIRROR_HTTP_TIMEOUT_MS`（HTTP 管理 API，毫秒）、`MIRROR_GIT_TIMEOUT_MS`（git 数据操作，毫秒）；值为正数时生效，否则忽略。
 - 单次调用可通过 `timeoutMs` 参数覆盖默认值。
 
 == 跨仓库引用
