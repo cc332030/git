@@ -50,7 +50,6 @@ assert.throws(
 const root = path.resolve(__dirname, '../..')
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-bootstrap-test-'))
 const repo = 'https://example.com/cc332030/git.git'
-const ref = 'dev'
 const srcDir = path.join(tmp, 'mirror-src')
 const calls = []
 const exec = (cmd, args, options) => {
@@ -63,23 +62,23 @@ const exec = (cmd, args, options) => {
 }
 
 const expectedEntry = path.join(srcDir, 'operation', 'mirror', 'node', 'mirror.js')
-const entry = cloneSource({ repo, ref, dir: srcDir, exec, log: () => {} })
+const entry = cloneSource({ repo, dir: srcDir, exec, log: () => {} })
 assert.equal(entry, expectedEntry)
-assert.deepEqual(calls[0], ['git', ['clone', '--quiet', '--depth', '1', '--branch', ref, repo, srcDir]])
+assert.deepEqual(calls[0], ['git', ['clone', '--quiet', '--depth', '1', repo, srcDir]])
 
 // 已有 .git 时改为 fetch + checkout，不重复 clone。
 fs.mkdirSync(path.join(srcDir, '.git'), { recursive: true })
 calls.length = 0
-const refreshed = cloneSource({ repo, ref, dir: srcDir, exec, log: () => {} })
+const refreshed = cloneSource({ repo, dir: srcDir, exec, log: () => {} })
 assert.equal(refreshed, expectedEntry)
-assert.deepEqual(calls[0], ['git', ['-C', srcDir, 'fetch', '--quiet', '--depth', '1', 'origin', ref]])
+assert.deepEqual(calls[0], ['git', ['-C', srcDir, 'fetch', '--quiet', '--depth', '1', 'origin', 'HEAD']])
 assert.deepEqual(calls[1], ['git', ['-C', srcDir, 'checkout', '--quiet', '--force', 'FETCH_HEAD']])
 
 // 缺少 operation/mirror/node/mirror.js 时明确报错。
 const emptyDir = path.join(tmp, 'empty-src')
 fs.mkdirSync(path.join(emptyDir, '.git'), { recursive: true })
 assert.throws(
-  () => cloneSource({ repo, ref, dir: emptyDir, exec: () => '', log: () => {} }),
+  () => cloneSource({ repo, dir: emptyDir, exec: () => '', log: () => {} }),
   /mirror\.js not found in cloned source/
 )
 
@@ -101,12 +100,11 @@ bootstrap({
   DESTINATIONS: '[{"host":"https://github.com","tokenEnv":"GH_TOKEN"}]',
   GH_TOKEN: 'x',
   MIRROR_SOURCE_REPO: repo,
-  MIRROR_SOURCE_REF: ref,
   MIRROR_WORKSPACE: tmp
 }, {
   exec: (cmd, args) => {
     bootCalls.push([cmd, args])
-    if (cmd === 'git') return cloneSource({ repo, ref, dir: srcDir, exec, log: () => {} })
+    if (cmd === 'git') return cloneSource({ repo, dir: srcDir, exec, log: () => {} })
     return ''
   },
   log: () => {}
