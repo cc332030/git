@@ -11,6 +11,7 @@ async function scenario({ giteeMissing, ensureRepository = true, visibility, fai
   const pushed = []
   const created = []
   const errorLogs = []
+  const clones = new Map()
   const originalLog = console.log
   console.log = () => {}
 
@@ -22,6 +23,7 @@ async function scenario({ giteeMissing, ensureRepository = true, visibility, fai
   process.env.HOSTS_MODE = 'never'
   process.env.GITHUB_TOKEN = 'x'
   process.env.GITEE_TOKEN = 'x'
+  process.env.MIRROR_WORKSPACE = '/tmp/mirror-ensure-test'
   if (ensureRepository === false) process.env.ENSURE_REPOSITORY = 'false'
   else delete process.env.ENSURE_REPOSITORY
   if (visibility) process.env.REPO_VISIBILITY = visibility
@@ -49,7 +51,15 @@ async function scenario({ giteeMissing, ensureRepository = true, visibility, fai
       })
     },
     git: args => {
-      if (args[0] === 'push') pushed.push(args[args.length - 2])
+      const cIndex = args.indexOf('-C')
+      const cmd = cIndex === -1 ? args : args.slice(0, cIndex).concat(args.slice(cIndex + 2))
+      const dir = cIndex === -1 ? '' : args[cIndex + 1]
+      if (cmd[0] === 'rev-parse' && cmd[1] === 'HEAD') return `head-${clones.get(dir) || ''}`
+      if (cmd[0] === 'clone') { clones.set(args[args.length - 1], cmd[cmd.length - 2]); return '' }
+      if (cmd[0] === 'rev-parse' && cmd[1] === '--verify') return 'head-remote'
+      if (cmd[0] === 'merge-base') return 'base-head'
+      if (cmd[0] === 'merge' || (cmd[0] === '-c' && cmd[2] === 'merge')) return ''
+      if (cmd[0] === 'push') pushed.push(cmd[cmd.length - 2])
       return ''
     },
     credentials: { writeCredentials: () => {} },

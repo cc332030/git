@@ -19,6 +19,7 @@ function loadDeps() {
   const owner = require('./lib/runtime/owner')
   const targets = require('./lib/runtime/targets')
   const sync = require('./lib/runtime/sync')
+  const workspaceMod = require('./lib/runtime/workspace')
   const { env, truthy } = require('./lib/runtime/context')
   return {
     MirrorError: errors.MirrorError,
@@ -36,6 +37,9 @@ function loadDeps() {
     owner,
     targets,
     sync,
+    mirrorWorkspace: workspaceMod.mirrorWorkspace,
+    ensureWorkspace: workspaceMod.ensureWorkspace,
+    repoDir: workspaceMod.repoDir,
     env,
     truthy
   }
@@ -58,11 +62,12 @@ const { resolveSource } = deps.source
 const { resolveBranch } = deps.branch
 const { currentOwnerRepository } = deps.owner
 const { resolveTargets, resolveManageTokenEnv } = deps.targets
-const { syncRemotes, mergeRemoteUpdates } = deps.sync
+const { syncRemotes, updateRemotes, cloneArgs, headArgs } = deps.sync
+const { mirrorWorkspace, ensureWorkspace, repoDir } = deps
 
 const log = (...args) => console.log(...args)
 
-async function syncTarget(target, branch) {
+async function syncTarget(target, branch, dir) {
   log('')
   log(`DESTINATION: ${target.raw} (${target.scheme})`)
 
@@ -87,9 +92,9 @@ async function syncTarget(target, branch) {
     writeHosts(target.host, env)
     const force = pushOptions.isForcePushBranch(branch) && truthy(env('FORCE_PUSH_DEV'), true)
     log(`PUSH FORCE: ${force}`)
-    git(pushOptions.pushRefspec(branch, { destination, force }))
+    git(['-C', dir, ...pushOptions.pushRefspec(branch, { destination, force })])
     if (truthy(env('PUSH_TAGS'), true)) {
-      git(pushOptions.pushTagsArgs(destination, { force }))
+      git(['-C', dir, ...pushOptions.pushTagsArgs(destination, { force })])
     }
   } catch (error) {
     logError(`sync to ${label} failed, skip this target`, error)
@@ -111,36 +116,72 @@ async function main() {
   writeCredentials(targets, env)
 
   let failed = 0
-  const result = { merged: [], failed: [], sourceMergedOtherUpdates: false }
+  const workspace = mirrorWorkspace()
+  ensureWorkspace(workspace)
+
+  // 不再区分当前源：按 DESTINATIONS 顺序，每个源都在独立工作区更新到最新代码。
+  const remotes = syncRemotes({ source, targets, destinationUrl })
+  log('')
+  log(`SYNC SOURCES (${remotes.length}):`)
+  for (const remote of remotes) {
+    log(`  - ${remote.label || remote.name}`)
+  }
+
+  let update = { updated: [], failed: [], snapshots: [], dirs: new Map(), initialHeads: new Map() }
+  let updateFailed = false
+  const initialHeads = new Map()
   if (truthy(env('MERGE_BEFORE_PUSH'), true)) {
-    const remotes = syncRemotes({ source, targets, destinationUrl })
-    result.sourceOnlyRemotes = remotes.length > 1
-    log('')
-    log(`SYNC SOURCES (${remotes.length}):`)
+    update = updateRemotes({
+      remotes,
+      branch: currentBranch,
+      git,
+      env,
+      log,
+      logError,
+      workspace,
+      repoDir,
+      ensureWorkspace
+    })
+    initialHeads.clear()
+    for (const [u, h] of update.initialHeads) initialHeads.set(u, h)
+    log(`UPDATE RESULT: ${update.updated.length} updated, ${update.failed.length} failed`)
+    failed += update.failed.length
+    updateFailed = update.failed.length > 0
+  } else {
     for (const remote of remotes) {
-      log(`  - ${remote.label || remote.name}`)
+      const dir = repoDir(workspace, remote.url)
+      git(cloneArgs(remote.url, dir))
+      update.dirs.set(remote.url, dir)
+      const head = git(headArgs(['-C', dir]), { allowFailure: true })
+      initialHeads.set(remote.url, head)
+      update.snapshots.push({ dir, label: remote.label || remote.name, head })
     }
-    Object.assign(result, mergeRemoteUpdates({ remotes, branch: currentBranch, git, env, log, logError, result }))
-    const headChange = result.startHead === result.finalHead
-      ? 'no new commits'
-      : `HEAD ${result.startHead} -> ${result.finalHead}`
-    log(`MERGE RESULT: ${result.merged.length} merged, ${result.failed.length} failed, ${headChange}`)
-    failed += result.failed.length
   }
 
-  // 当前源合并了其它源的更新并产生新提交时，本轮只推当前源；其推送触发的新同步会分发到其它目标。
-  const sourceUrl = destinationUrl(source)
-  const sourceOnly = result.sourceMergedOtherUpdates && result.startHead !== result.finalHead && result.sourceOnlyRemotes
-  const pushTargets = sourceOnly
-    ? [targets.find(target => destinationUrl(target) === sourceUrl)].filter(Boolean)
-    : targets
-  if (sourceOnly) {
-    log('PUSH SOURCE ONLY: current source merged other updates; push triggers next sync')
-  }
-
-  // 单个目标失败不影响其它目标：每个目标独立处理，错误记日志后继续下一个。
-  for (const target of pushTargets) {
-    if (!await syncTarget(target, currentBranch)) failed += 1
+  // 全部源更新完成后，按配置顺序逐个推送（推送前后 HEAD 变化才需要推）。
+  log('')
+  log(`PUSH TARGETS (${targets.length}):`)
+  const byUrl = new Map(update.dirs)
+  for (const target of targets) {
+    const url = destinationUrl(target)
+    const dir = byUrl.get(url)
+    const remote = remotes.find(r => r.url === url)
+    const label = remote?.label || remote?.name
+    if (!dir || updateFailed) {
+      log(`SKIP PUSH: ${target.raw} (update failed)`)
+      continue
+    }
+    const head = git(headArgs(['-C', dir]), { allowFailure: true })
+    if (!head) {
+      log(`SKIP PUSH: ${target.raw} (unable to read HEAD)`)
+      failed += 1
+      continue
+    }
+    if (initialHeads.get(url) === head) {
+      log(`SKIP PUSH: ${target.raw} (no new commits)`)
+      continue
+    }
+    if (!await syncTarget(target, currentBranch, dir)) failed += 1
   }
 
   log('')

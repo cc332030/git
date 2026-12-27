@@ -1,7 +1,7 @@
 
 .mirror: &mirror
   - env:
-      # 默认同步到 github / gitlab / gitee；令牌变量由 imports 注入
+      # 默认同步到 cnb / github / gitlab / gitee；令牌变量由 imports 注入
       # 元素必须是对象；可配置 tokenEnv / ownerEnv / repositoryEnv
       DESTINATIONS:
         - host: https://cnb.cool
@@ -15,90 +15,22 @@
         #- host: https://cnb.build/c332030
         #  tokenEnv: CNB_BUILD_TOKEN
       ENSURE_REPOSITORY: 'true'
+      # 不拉取当前 CI 代码，由脚本统一 clone 到独立目录处理，所有 CI 共用
+      MIRROR_WORKSPACE: /tmp/mirror-workspace
+      # 跨仓库 include 时引导脚本的入口；流程逻辑全部在 JS 中
+      MIRROR_BOOTSTRAP: operation/mirror/node/lib/runtime/bootstrap.js
     imports:
       # 从密钥仓库导入 DESTINATIONS 中声明的 token 变量
       - https://cnb.cool/cc332030/secrets/-/blob/main/secrets.yml
+    git:
+      enable: false
     services:
       - docker
     docker:
       image: docker.cnb.cool/cc332030/linux
     stages:
-      - name: check-env
-        script: |
-          # 自包含：不 require 本地文件，兼容跨仓库 include（当前仓库未必含 mirror 源码）。
-          node -e '
-          const parseObject = value => {
-            if (value && typeof value === "object") return value
-            if (typeof value !== "string" || !value.trim()) return null
-            const raw = value.trim()
-            if (raw.startsWith("{") || raw.startsWith("[")) {
-              try { return JSON.parse(raw) } catch { /* 继续按平铺格式解析 */ }
-            }
-            if (!raw.includes("=")) return null
-            const object = {}
-            for (const pair of raw.split(",")) {
-              const index = pair.indexOf("=")
-              if (index === -1) continue
-              const key = pair.slice(0, index).trim()
-              const item = pair.slice(index + 1).trim()
-              if (key) object[key] = item
-            }
-            return Object.keys(object).length ? object : null
-          }
-          const indexes = [...new Set(Object.keys(process.env)
-            .map(name => /^DESTINATIONS_(\d+)_(.+)$/.exec(name))
-            .filter(Boolean)
-            .map(match => match[1]))].sort((a, b) => Number(a) - Number(b))
-          let destinations
-          if (indexes.length) {
-            destinations = indexes.map(index => {
-              const prefix = `DESTINATIONS_${index}_`
-              const object = {}
-              for (const [name, raw] of Object.entries(process.env)) {
-                if (name.startsWith(prefix)) object[name.slice(prefix.length)] = parseObject(raw) ?? raw
-              }
-              return object
-            })
-          } else {
-            destinations = parseObject(process.env.DESTINATIONS || "")
-          }
-          const valid = item => item && typeof item === "object" && !Array.isArray(item)
-          if (!Array.isArray(destinations) || destinations.length === 0 || !destinations.every(valid)) {
-            console.error("ERROR: DESTINATIONS must be a non-empty array of destination objects")
-            process.exit(1)
-          }
-          const tokenVars = destinations
-            .map(item => item.host && item.host.startsWith("https://") ? item.tokenEnv : "")
-            .filter(name => typeof name === "string" && name)
-          const missing = [...new Set(tokenVars.filter(Boolean).filter(name => !process.env[name]))]
-          if (missing.length) {
-            console.error(`ERROR: missing token env vars: ${missing.join(", ")}`)
-            process.exit(1)
-          }
-          console.log(`token env vars are injected: ${destinations.length}`)
-          '
       - name: mirror
-        script: |
-          # 同步范围 = 当前分支 + tags，由脚本自动识别 CNB_BRANCH/HEAD
-          # 两级加载：本地脚本优先；无本地脚本时浅克隆完整源码执行。
-          # 克隆源码让 mirror.js 的相对 require 全部落在真实文件上，跨仓库 include 零兼容层。
-          # imports 注入的环境变量会直接传入脚本，无需重复导出
-          if [ -f "operation/mirror/node/mirror.js" ]; then
-            echo "use local script: operation/mirror/node/mirror.js"
-            node operation/mirror/node/mirror.js
-            exit $?
-          fi
-
-          tmp_dir=$(mktemp -d)
-          trap 'rm -rf "$tmp_dir"' EXIT
-          source_repo="${MIRROR_SOURCE_REPO:-https://cnb.cool/cc332030/git.git}"
-          source_ref="${MIRROR_SOURCE_REF:-$CNB_BRANCH}"
-          echo "clone mirror source: $source_repo@$source_ref"
-          git clone --quiet --depth 1 --branch "$source_ref" "$source_repo" "$tmp_dir/mirror-src" || exit 1
-          mirror_entry="$tmp_dir/mirror-src/operation/mirror/node/mirror.js"
-          [ -f "$mirror_entry" ] || { echo "mirror.js not found in cloned source" >&2; exit 1; }
-          echo "use cloned script: $mirror_entry"
-          node "$mirror_entry"
+        script: node "${MIRROR_BOOTSTRAP:-operation/mirror/node/lib/runtime/bootstrap.js}"
 
 "(main|master|dev)":
   push:

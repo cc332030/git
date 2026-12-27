@@ -3,8 +3,7 @@ const { env: readEnv } = require('./context')
 const { sanitizeRemoteName } = require('./remote-name')
 const { parseGitUrl } = require('../url')
 
-// 上游源顺序：先 SOURCE（当前仓库），再从 DESTINATIONS 读取其它源。
-// https 目标使用 credential helper 提供的 token；ssh 目标依赖调用方私钥。
+// 同步源顺序：先当前仓库，再按 DESTINATIONS 配置顺序去重。
 function syncRemotes({ source, targets, destinationUrl }) {
   const remotes = new Map()
   const add = (name, url) => {
@@ -27,6 +26,14 @@ function fetchArgs(url, branch) {
   return ['fetch', '--no-tags', '--quiet', url, `+refs/heads/${branch}:${upstreamRef(url, branch)}`]
 }
 
+function fetchRemoteArgs(url, branch, options = {}) {
+  const depth = (options.readEnv || readEnv)('MIRROR_FETCH_DEPTH')
+  const args = ['fetch', '--no-tags', '--quiet']
+  if (depth) args.push('--depth', depth)
+  args.push(url, `+refs/heads/${branch}:${upstreamRef(url, branch)}`)
+  return args
+}
+
 function revParseHead() {
   return ['rev-parse', 'HEAD']
 }
@@ -39,56 +46,73 @@ function upstreamRef(url, branch) {
   return `refs/remotes/${sanitizeRemoteName(url)}/${branch}`
 }
 
-// 对每个源先 fetch 再合并：只有远端包含本地缺失的提交才产生合并提交。
-// 任一源 fetch/merge 失败都记 error 并计入 failed；合并冲突时中止当前 merge 以保持工作区干净。
-function mergeRemoteUpdates({ remotes, branch, git, env = readEnv, log = () => {}, logError = () => {}, result = null }) {
+function cloneArgs(url, dir) {
+  return ['clone', '--quiet', '--branch', 'HEAD', '--no-single-branch', url, dir]
+}
+
+function headArgs(args = []) {
+  return [...args, 'rev-parse', 'HEAD']
+}
+
+// 按配置顺序，在独立工作区里逐个源 clone、fetch 各源并合并到该源，
+// 全部更新完成后再统一推送。单个源失败记 ERROR 并计入 failed，不中断其它源。
+function updateRemotes({ remotes, branch, git, env = readEnv, log = () => {}, logError = () => {}, workspace = '', repoDir, ensureWorkspace }) {
   const options = mergeOptions(env)
   const name = git(['config', 'user.name'], { allowFailure: true })
   const email = git(['config', 'user.email'], { allowFailure: true })
   const user = name && email ? { name, email } : null
-  const startHead = git(revParseHead(), { allowFailure: true })
-  const merged = []
   const failed = []
-  let sourceHead = startHead
+  const updated = []
+  const dirs = new Map()
 
+  ensureWorkspace(workspace)
+  const snapshots = remotes.map(remote => {
+    const dir = repoDir(workspace, remote.url)
+    dirs.set(remote.url, dir)
+    return { dir, url: remote.url, label: remote.label || remote.name, head: git(headArgs(['-C', dir]), { allowFailure: true }) }
+  })
+
+  let updateFailed = false
   for (const remote of remotes) {
-    // 当前源已合并其它源更新时，本轮只推当前源；推送触发的新同步会继续分发到其它目标。
-    if (result && result.sourceMergedOtherUpdates) break
     const label = remote.label || remote.name
-    const ref = upstreamRef(remote.url, branch)
+    const dir = dirs.get(remote.url)
+    // 前一个源更新失败时，其余源只更新本地副本；仍在失败的源上执行 merge 会
+    // 触发歧义参数错误，且可能产生不同的合并结果，无法收敛到一致状态。
+    if (updateFailed) {
+      git(cloneArgs(remote.url, dir))
+      continue
+    }
     try {
-      git(fetchArgs(remote.url, branch))
-      const remoteHead = git(revParseRef(ref), { allowFailure: true })
-      if (!remoteHead) {
-        log(`SKIP MERGE: ${label} has no ${branch}`)
-        continue
+      git(cloneArgs(remote.url, dir))
+      for (const other of remotes) {
+        if (other.url === remote.url) continue
+        const ref = upstreamRef(other.url, branch)
+        git(['-C', dir, ...fetchRemoteArgs(other.url, branch, { readEnv: env })])
+        const otherHead = git(['-C', dir, ...revParseRef(ref)], { allowFailure: true })
+        if (!otherHead) {
+          log(`SKIP MERGE: ${label} <- ${other.label || other.name} has no ${branch}`)
+          continue
+        }
+        if (!env('MIRROR_FETCH_DEPTH')) {
+          const base = git(['-C', dir, 'merge-base', 'HEAD', ref], { allowFailure: true })
+          if (base === otherHead) {
+            log(`UP TO DATE: ${label} <- ${other.label || other.name}`)
+            continue
+          }
+        }
+        git(['-C', dir, ...mergeArgs(ref, options, user)])
+        log(`MERGED INTO: ${label} <- ${other.label || other.name}`)
       }
-      if (remote.isSource && remoteHead === sourceHead) {
-        log(`UP TO DATE: ${label} (source HEAD unchanged)`)
-        continue
-      }
-      const base = git(['merge-base', 'HEAD', ref], { allowFailure: true })
-      if (base === remoteHead) {
-        log(`UP TO DATE: ${label}`)
-        if (remote.isSource) sourceHead = remoteHead
-        continue
-      }
-      git(mergeArgs(ref, options, user))
-      log(`MERGED FROM: ${label}`)
-      merged.push(label)
-      if (remote.isSource) {
-        sourceHead = remoteHead
-        if (result) result.sourceMergedOtherUpdates = true
-      }
+      updated.push(label)
     } catch (error) {
-      logError(`merge from ${label} failed, skip this source`, error)
-      git(['merge', '--abort'], { allowFailure: true })
+      logError(`update ${label} failed, skip this source`, error)
+      git(['-C', dir, 'merge', '--abort'], { allowFailure: true })
       failed.push(label)
+      updateFailed = true
     }
   }
 
-  const finalHead = git(revParseHead(), { allowFailure: true })
-  return { startHead, finalHead, merged, failed }
+  return { updated, failed, snapshots, dirs, initialHeads: new Map(snapshots.map(item => [item.url, item.head])) }
 }
 
-module.exports = { syncRemotes, remoteLabel, fetchArgs, revParseHead, revParseRef, upstreamRef, mergeRemoteUpdates }
+module.exports = { syncRemotes, remoteLabel, fetchArgs, fetchRemoteArgs, revParseHead, revParseRef, upstreamRef, cloneArgs, headArgs, updateRemotes }
