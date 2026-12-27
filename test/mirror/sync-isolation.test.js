@@ -41,15 +41,20 @@ async function test() {
   const errorLogs = []
   const consoleCapture = interceptConsole()
 
-  process.env.SOURCE = 'https://github.com/cc332030/git'
+  process.env.SOURCE = 'https://a.example.com/cc332030/git'
   process.env.OWNER = 'cc332030'
   process.env.REPOSITORY = 'git'
   process.env.BRANCH = 'master'
   process.env.PUSH_TAGS = 'false'
   process.env.HOSTS_MODE = 'never'
-  process.env.MERGE_BEFORE_PUSH = 'false'
+  process.env.MERGE_BEFORE_PUSH = 'true'
+  process.env.MIRROR_WORKSPACE = '/tmp/mirror-isolation-test'
+  process.env.MIRROR_FETCH_DEPTH = '1'
   process.exitCode = 0
 
+  const dirs = new Map()
+  const snapshotHeads = {}
+  for (const u of ['https://a.example.com/cc332030/git.git', 'https://b.example.com/cc332030/git.git', 'https://c.example.com/cc332030/git.git']) snapshotHeads[u] = 'head-initial'
   const deps = {
     MirrorError,
     RepositoryNotFoundError,
@@ -63,9 +68,31 @@ async function test() {
       detectProvider: async host => (host === 'a.example.com' ? new RepoMissingProvider() : new HealthyProvider())
     },
     git: args => {
-      const url = args[args.length - 2]
-      if (url && url.includes('b.example.com')) throw Object.assign(new Error('push rejected'), { status: 1 })
-      if (args[0] === 'push') pushed.push(url)
+      const cIndex = args.indexOf('-C')
+      const cmd = cIndex === -1 ? args : args.slice(0, cIndex).concat(args.slice(cIndex + 2))
+      if (cmd[0] === 'clone') {
+        dirs.set(args[args.length - 1], cmd[cmd.length - 2])
+        return ''
+      }
+      // 浅克隆深度 1，初始 HEAD 与远端 HEAD 一致
+      if (cmd[0] === 'rev-parse' && cmd[1] === 'HEAD') {
+        const u = dirs.get(args[cIndex + 1]) || ''
+        return snapshotHeads[u] || 'head-initial'
+      }
+      if (cmd[0] === 'rev-parse' && cmd[1] === '--verify') return 'head-remote'
+      if (cmd[0] === 'fetch') return ''
+      if (cmd[0] === 'merge-base') return 'base-head'
+      if (cmd[0] === 'merge' || (cmd[0] === '-c' && cmd[2] === 'merge')) {
+        if (cmd[1] === '--abort') return ''
+        const u = dirs.get(args[cIndex + 1]) || ''
+        snapshotHeads[u] = 'head-merged'
+        return ''
+      }
+      if (cmd[0] === 'push') {
+        const dest = cmd[cmd.length - 2]
+        if (dest.includes('b.example.com')) throw Object.assign(new Error('push rejected'), { status: 1 })
+        pushed.push(dest)
+      }
       return ''
     },
     credentials: { writeCredentials: () => {} },
@@ -105,7 +132,7 @@ async function test() {
 
   // c 不受前面失败影响，正常同步。
   assert.ok(pushed.some(url => url.includes('c.example.com')), 'later target should still be pushed')
-  assert.equal(errorLogs.length, 1, 'exactly one failed target')
+  assert.equal(errorLogs.filter(line => line.includes('sync to')).length, 1, 'exactly one failed target')
 
   // 有失败时设置退出码，但不 process.exit。
   assert.equal(process.exitCode, 1)

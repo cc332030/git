@@ -6,35 +6,32 @@
 
 == 运行方式
 
-在 CNB 流水线里执行时按以下顺序加载脚本，优先用真实本地文件，保证相对 `require` 不失效：
+CI 不再主动 clone 代码，`cnb/mirror.yml` 的 `git.enable` 设为 `false`，`mirror` 阶段只调用一行 `node "${MIRROR_BOOTSTRAP:-operation/mirror/node/lib/runtime/bootstrap.js}"`。
+环境变量校验、源码克隆和入口执行全在 `lib/runtime/bootstrap.js`：先按 `DESTINATIONS` 解析并校验 HTTPS 目标 token 变量（含 CNB 注入的平铺格式），再从 `MIRROR_SOURCE_REPO` 克隆完整源码到 `MIRROR_WORKSPACE/mirror-src`（已存在则 fetch + checkout 更新），最后执行其中的 `mirror.js`，所有 CI 共用同一份脚本与相对 `require` 目录树。
 
-1. 当前仓库含 `operation/mirror/node/mirror.js` 时直接本地执行（`cnb/mirror.yml` 的 `mirror` 阶段）。
-2. 跨仓库 `include`（当前仓库无 mirror 源码）时，用 `git clone --depth 1` 浅克隆完整源码，执行其中的 `mirror.js`，所有相对 `require` 都落在同一目录树的真实文件上。
-
-入口是普通本地脚本：本地 `node mirror.js` 会执行，测试 `require` 本文件不会自动触发同步；没有单文件 stdin 兜底，也没有远程模块加载器。
+本地直接执行 `mirror.js` 不会触发 bootstrap：
 
 [source,shell script]
 ----
-# 本仓库内：直接执行模块化脚本
+# 本地执行
 node operation/mirror/node/mirror.js
+
+# 模拟 CI 引导（env 校验 + 克隆源码 + 执行 mirror.js）
+node operation/mirror/node/lib/runtime/bootstrap.js
 ----
 
-入口 `mirror.js` 只做依赖装配与目标同步编排，运行环境解析集中在 `lib/runtime/` 下各单职责模块：
+源码仓库与引用分别由 `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF` 覆盖，其中 `MIRROR_SOURCE_REF` 未设置时默认取当前分支 `CNB_BRANCH`（无则 `master`），便于分支上的改动无需先合入 master 即可生效。跨仓库 include 时，把 `MIRROR_BOOTSTRAP` 指向被 include 仓库中的 `bootstrap.js`；`cnb/mirror.yml` 已移除 `check-env` 阶段与内联流程代码，校验统一由 bootstrap 完成。
 
-- `context.js`：统一读取环境变量（`env` / `firstEnv`）与布尔解析（`truthy`）。
-- `source.js`：解析源仓库（`SOURCE` 或 `origin`）。
-- `sync.js` / `merge.js` / `remote-name.js`：推送前枚举并合并上游源、构造合并参数与合法 remote 名称。
-- `branch.js`：确定当前分支（`BRANCH` / `CNB_BRANCH` / `GITHUB_REF` / git）。
-- `owner.js`：推断目标侧 owner/repository（`OWNER_MAP` 映射与 SOURCE 回退）。
-- `targets.js`：解析 `DESTINATIONS` 每条目标、补齐 owner/repository 并解析管理 token 变量名。
+== 同步顺序
 
-测试注入 `run(deps)` 时可只覆盖被 mock 的依赖，未覆盖模块回退到上述真实实现。
+不再区分「当前源」：按 `DESTINATIONS` 配置顺序（先 `SOURCE` 去重）在每个源各自的工作目录 `MIRROR_WORKSPACE/<repo>-<hash>` 中 clone、fetch 并合并其它源的最新代码；全部源更新完成后，再按配置顺序逐个推送。
 
-错误输出由 `lib/runtime/logger.js` 统一处理：除一行摘要外，还会打印错误类型、退出状态（`status` / `signal`）、
-`git push --porcelain` 的 `stdout` / `stderr` 明细以及完整 `stack`，方便排查推送被拒等失败；
-输出前会对 token、URL 内嵌凭据和 `password=` 做脱敏，避免明文进入日志。
-
-`check-env` 阶段完全自包含，直接内联解析 `DESTINATIONS`、不 require 仓库里的 JS，因此被 `include` 的仓库无需包含 mirror 源码也能通过前置校验。跨仓库加载与自建镜像地址的配置见 <<跨仓库引用>>。
+- 每个源独立处理：fetch / 合并失败记 ERROR（合并冲突会先 `git merge --abort` 清理工作区）并计入失败数，但不中断其它源与后续推送。
+- `MIRROR_FETCH_DEPTH`：设置后 fetch 使用 `--depth <N>` 浅拉取，跳过 `merge-base` 判断直接合并；默认不限制深度，已是最新则跳过 merge。
+- `MERGE_BEFORE_PUSH`：默认 `true`，设为 `false` 可关闭预合并，只 clone 与推送。
+- `MIRROR_MERGE_OPTIONS`：JSON 字符串，可选字段 `allowUnrelatedHistories`（默认 `false`）、`strategy`（默认 git 自动策略）、`message`（默认 `Merge remote changes before mirror sync`）。例如 `{"allowUnrelatedHistories":true}` 用于允许合并无共同祖先的仓库。
+- 每个源按 `--branch HEAD` 克隆默认分支（全部分支对象保留），再 fetch/合并其它源的 `BRANCH`；因此源仓默认分支与目标同步分支不同时，仍能正确从默认分支检出并同步目标分支。
+- 同步日志会列出每个源的实际仓库地址，用 `UPDATE RESULT` 汇总更新/失败数，再按 `PUSH TARGETS` 顺序推送；只要任一源更新失败，本轮所有源都跳过推送以避免分叉，结尾汇总为 `mirror finished with N failure(s); other sources and targets were still synced`。
 
 == 目标配置
 
@@ -55,20 +52,13 @@ node operation/mirror/node/mirror.js
 HTTPS 目标必须显式写出完整 token 环境变量名，脚本只保存变量名、不保存 token 值；token 在真正发起请求的瞬间才从环境变量读取并注入，不做默认推断；ssh 目标只依赖调用方私钥，不读取 token。
 在 CNB 流水线中，这些变量由 `imports` 从密钥仓库注入，任务脚本可直接使用；无需在命令前重复 `VAR="${VAR}"` 导出。
 
-`cnb/mirror.yml` 的默认目标已设为 github / gitlab / gitee，分别使用 `GITHUB_TOKEN` / `GITLAB_TOKEN` / `GITEE_TOKEN`；三个变量由 `imports` 从密钥仓库注入。
-
-[source,shell script]
-----
-# 按目标指定 token、owner、repository 的环境变量名
-DESTINATIONS='[{"host":"https://github.com","tokenEnv":"GH_TOKEN","ownerEnv":"GH_OWNER","repositoryEnv":"GH_REPO"},{"host":"git@gitee.com"}]' \
-  GH_TOKEN=xxx GH_OWNER=team1 GH_REPO=repo1 node operation/mirror/node/mirror.js
-----
+`cnb/mirror.yml` 的默认目标为 cnb / github / gitlab / gitee，分别使用 `CNB_COOL_TOKEN` / `GITHUB_TOKEN` / `GITLAB_TOKEN` / `GITEE_TOKEN`；变量由 `imports` 从密钥仓库注入。
 
 owner/repository 的优先级：目标里的显式值 → 目标里的 `ownerEnv` / `repositoryEnv` 指定变量 → 全局 `OWNER` / `REPOSITORY` → `OWNER_ENV` / `REPOSITORY_ENV` 指定变量 → 常见 runner 环境变量 → `SOURCE` 回退。
 
 == Provider 与版本
 
-脚本按 host 自动识别 provider，并按目标 host 调用各服务 API 检查仓库是否存在、缺失时创建（`ownerType` 显式指定 `user` / `org` 时按此选择；未设置时按目标 host 自动探测 owner 类型，探测失败无法判断时才回退到名称启发式）。各服务检查仓库的接口：
+脚本按 host 自动识别 provider，并按目标 host 调用各服务 API 检查仓库是否存在、缺失时创建（ownerType 显式指定 `user` / `org` 时按此选择；未设置时按目标 host 自动探测 owner 类型，探测失败无法判断时才回退到名称启发式）。各服务检查仓库的接口：
 
 - `cnb.cool` / `cnb.build` → cnb，默认 `v1`；用户空间与组织共用 `POST /{owner}/-/repos`
 - `github.com` → github，默认 `v3`（`x-github-api-version: 2022-11-28`）；检查 `GET /repos/{owner}/{repo}`
@@ -86,20 +76,7 @@ owner/repository 的优先级：目标里的显式值 → 目标里的 `ownerEnv
 - `ENSURE_REPOSITORY`：默认 `true`，HTTPS 目标在仓库不存在时自动创建后再同步；设为 `false` 可关闭自动建仓
 - `REPO_VISIBILITY`：自动创建仓库的可见性，默认 `private`；设为 `public` 则建公开仓库
 
-注意：管理 token 只从目标对象的 `manageTokenEnv` 指定的环境变量读取，没有通用 `MANAGE_TOKEN` 或按 host 拼接的默认变量；未配置时管理 token 与当前 HTTPS 目标的 `tokenEnv` 相同。HTTPS 目标默认会**先确保仓库存在**：仓库不存在时通过对应服务 API 自动创建（`ENSURE_REPOSITORY=false` 可关闭），创建成功后继续同步；创建或推送失败记 ERROR 日志。各目标相互独立：任一目标的仓库检查/创建失败、推送失败（含 `git push` 非零退出）都被单独捕获，错误写入 ERROR 日志后继续下一个目标，不会中断整体同步。全部目标处理完后，若有失败目标则设置非零退出码。仓库查询的 404 会区分「仓库不存在」和「API 地址/路由变更」：只对仓库查询 GET 且响应体符合该服务「not found」约定的 404 视为目标尚不存在（触发自动建仓）；API 路径变更、版本错误、鉴权问题等产生的 404 或其它错误同样记 ERROR 并跳过该目标。 Gitee 的「not found」约定同时包含 `Not Found Project`（`{"message":"Not Found Project"}`）。
-
-
-== 推送前合并各源
-
-默认在推送前先从 `SOURCE`（当前仓库，缺省取 `origin`）与 `DESTINATIONS` 的每个源读取对应分支的最新提交，有更新就合并进本地 HEAD，然后把合并后的结果推送到所有目标（包括当前源作为目标时）。这样任一源先有新代码都不会触发 `non-fast-forward` 拒绝，也不会把其它源的新代码覆盖掉。
-
-- 每个源独立处理：fetch 或合并失败记 ERROR（合并冲突会先 `git merge --abort` 清理工作区）并计入失败数，但不中断其它源和后续推送。
-- 只有远端包含本地缺失提交时才执行 `git merge`；已是最新则跳过。
-- `MERGE_BEFORE_PUSH`：默认 `true`，设为 `false` 可关闭预合并，保持旧行为。
-- `MIRROR_MERGE_OPTIONS`：JSON 字符串，可选字段 `allowUnrelatedHistories`（默认 `false`）、`strategy`（默认 git 自动策略）、`message`（默认 `Merge remote changes before mirror sync`）。例如 `{"allowUnrelatedHistories":true}` 用于允许合并无共同祖先的仓库。
-- 同步日志会列出每个源的实际仓库地址（如 `github.com/cc332030/agent`），并用一行 `MERGE RESULT` 汇总合并/失败数与 HEAD 变化；单个源失败只记 ERROR 并计入失败数，其余源和后续推送照常执行，结尾汇总为 `mirror finished with N failure(s); other sources and targets were still synced`。
-- 先处理当前源：仅当当前源合并了其它源的新代码并产生合并提交时，跳过剩余源、本轮仅推送当前源（`PUSH SOURCE ONLY`），由该推送触发的新同步分发到其它目标，避免在单次同步中重复触发全量同步；否则照常推送所有目标。
-- 合并提交在 runner 工作区生成；推送成功后当前源也随之更新，失败目标的提交不会丢失。
+注意：管理 token 只从目标对象的 `manageTokenEnv` 指定的环境变量读取，没有通用 `MANAGE_TOKEN` 或按 host 拼接的默认变量；未配置时管理 token 与当前 HTTPS 目标的 `tokenEnv` 相同。HTTPS 目标默认会先确保仓库存在：仓库不存在时通过对应服务 API 自动创建，创建成功后继续同步；创建或推送失败记 ERROR 日志。各目标相互独立：任一目标的仓库检查/创建失败、推送失败（含 `git push` 非零退出）都被单独捕获，错误写入 ERROR 日志后继续下一个目标，不会中断整体同步。全部目标处理完后，若有失败目标则设置非零退出码。
 
 == 凭据处理（结构化、延迟注入）
 
@@ -109,26 +86,12 @@ token 不会写进任何 URL、命令行参数、文件或者打印出来的消�
 - HTTP 层（`lib/http.js`）在 `fetch` 调用的前一刻才按 `tokenEnv` 从环境变量读取真实值，替换占位符；错误对象仍然只带占位符，日志中不会出现真实 token。
 - git 推送走 credential helper 外部脚本：`~/.mirror/credential-map` 只记录 `host -> token 环境变量名` 的映射，helper 在 git 索取凭据时才读取环境变量取值并输出。token 不落盘、不进 `git push` 参数、不进 remote URL，因此日志里没有可泄露的明文。
 
-
 == 超时配置
 
 - HTTP 管理接口（owner 探测、仓库检查/创建）：默认 `30s` 超时，由 `lib/http.js` 的 `DEFAULT_MANAGE_REQUEST_TIMEOUT_MS` 控制；provider 的 API 调用统一使用该默认值。
 - git 数据接口（push / pull）：默认 `5min` 超时，由 `lib/runtime/git.js` 的 `DEFAULT_DATA_OPERATION_TIMEOUT_MS` 控制，避免大数据量同步无限期挂起，也兼容公网推送的偶发慢速。
-- 全局覆盖：`MIRROR_HTTP_TIMEOUT_MS`（HTTP 管理 API，毫秒）、`MIRROR_GIT_TIMEOUT_MS`（git 数据操作，毫秒）；值为正数时生效，否则忽略。
+- 全局覆盖：`MIRROR_HTTP_TIMEOUT_MS`（HTTP 管理 API，毫秒）、`MIRROR_GIT_TIMEOUT_MS`（git 数据操作，毫秒）；值为正数时生效，否则忽略，bootstrap 克隆源码同样受 `MIRROR_GIT_TIMEOUT_MS` 约束。
 - 单次调用可通过 `timeoutMs` 参数覆盖默认值。
-
-== 跨仓库引用
-
-被 `include` 的仓库无需包含 mirror JS 源码：`mirror` 阶段用 `git clone --depth 1` 浅克隆 `cc332030/git` 的源码，执行其中的 `mirror.js`（见 <<运行方式>> 的两级加载）。克隆失败直接报错退出，不再回退单文件脚本；源码仓与引用分别由 `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF` 覆盖，其中 `MIRROR_SOURCE_REF` 未设置时默认取当前分支 `CNB_BRANCH`，便于分支上的改动无需先合入 master 即可生效；自建/镜像地址在流水线环境变量里配置：
-
-[source,yaml]
-----
-env:
-  # 跨仓库时浅克隆的源码仓库地址（含 operation/mirror/node 目录树）
-  MIRROR_SOURCE_REPO: https://example.com/cc332030/git.git
-  # 可选的分支/标签/提交引用，默认取当前分支 CNB_BRANCH
-  MIRROR_SOURCE_REF: master
-----
 
 == 其它环境变量
 
@@ -136,12 +99,10 @@ env:
 - `BRANCH`：要同步的分支，缺省依次尝试 `CNB_BRANCH`、`GITHUB_REF`（仅 `refs/heads/*` 生效）、`git branch --show-current`
 - `OWNER` / `REPOSITORY` / `OWNER_MAP`：目标侧用户名/仓库名及其映射。缺省会按 `OWNER_ENV` / `REPOSITORY_ENV` 指定的变量名读取；未指定时依次尝试 CNB (`CNB_GROUP_SLUG`/`CNB_REPO_SLUG`)、GitHub Actions (`GITHUB_REPOSITORY_OWNER`/`GITHUB_REPOSITORY`)、GitLab CI (`CI_PROJECT_NAMESPACE`/`CI_PROJECT_NAME`)、CircleCI、Bitbucket、Travis、Drone 等常见 runner 环境变量，最后回退到 `SOURCE` 里的 owner/repo。
 - `OWNER_ENV` / `REPOSITORY_ENV`：自定义 owner/repository 来源的环境变量名；例如 `OWNER_ENV=MY_ORG` 时会读取 `process.env.MY_ORG` 作为 owner。未设置时按上述默认规则推断。
-
-[source,shell script]
-----
-# 自定义 owner 环境变量名（适配自建 runner）
-OWNER_ENV=MY_ORG REPOSITORY_ENV=MY_REPO MY_ORG=team1 MY_REPO=project node operation/mirror/node/mirror.js
-----
+- `MIRROR_WORKSPACE`：独立工作目录，默认 `/tmp/mirror-workspace`
+- `MIRROR_FETCH_DEPTH`：可选，设置后 fetch 其它源时使用 `--depth <N>` 并跳过 `merge-base` 判断；默认不限制深度，已是最新则跳过 merge
+- `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF`：CI 克隆脚本源码的仓库与引用，默认 `https://cnb.cool/cc332030/git.git` 与 `CNB_BRANCH`（无则 `master`）
+- `MIRROR_BOOTSTRAP`：CI 引导脚本路径，默认 `operation/mirror/node/lib/runtime/bootstrap.js`
 - `PUSH_TAGS`：默认 `true`
 - `FORCE_PUSH_DEV`：默认 `true`；仅 `dev` 及其子分支（如 `dev/foo`）在同步时加 `--force`，主分支（`master` / `main`）及其它分支始终普通 push。设为 `false` 可关闭 dev 强推
 - `HOSTS_MODE`：`auto`（默认）/`never`；`DNS_SERVER`：默认 `1.1.1.1`

@@ -7,17 +7,15 @@ const { spawnSync } = require('node:child_process')
 const root = path.resolve(__dirname, '../..')
 const mirrorYml = fs.readFileSync(path.join(root, 'cnb/mirror.yml'), 'utf8')
 
-// 跨仓库无本地脚本时，浅克隆完整源码再执行，避免 stdin 远程 require 失败。
-assert.match(mirrorYml, /MIRROR_SOURCE_REPO/)
-assert.match(mirrorYml, /MIRROR_SOURCE_REF/)
-assert.match(mirrorYml, /source_ref="\$\{MIRROR_SOURCE_REF:-\$CNB_BRANCH\}"/)
-assert.match(mirrorYml, /git clone .*--depth 1 .*--branch "\$source_ref" "\$source_repo" "\$tmp_dir\/mirror-src" \|\| exit 1/)
-assert.match(mirrorYml, /node "\$mirror_entry"/)
-// 只有两级加载：克隆失败直接报错退出，不再回退单文件 stdin。
+// CI 不再主动 clone 当前仓库代码，也不在 yml 里写流程逻辑；统一由 JS 引导脚本 clone 到独立目录。
+assert.match(mirrorYml, /git:\s*\n\s*enable:\s*false/)
+assert.match(mirrorYml, /MIRROR_WORKSPACE/)
+assert.match(mirrorYml, /MIRROR_BOOTSTRAP/)
+assert.match(mirrorYml, /script:\s*node\s+"\$\{MIRROR_BOOTSTRAP/)
+assert.doesNotMatch(mirrorYml, /if \[ -f "operation\/mirror\/node\/mirror\.js" \]/)
 assert.doesNotMatch(mirrorYml, /MIRROR_MODULE_BASE_URL/)
-assert.doesNotMatch(mirrorYml, /\| node/)
 assert.doesNotMatch(mirrorYml, /MIRROR_SOURCE_ARCHIVE_URL/)
-assert.match(mirrorYml, /mirror\.js not found in cloned source/)
+assert.doesNotMatch(mirrorYml, /git clone/)
 
 // 入口必须是普通本地脚本：本地执行用 require.main 守卫，require 测试不自动运行。
 const mirrorSource = fs.readFileSync(path.join(root, 'operation/mirror/node/mirror.js'), 'utf8')
