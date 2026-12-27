@@ -47,6 +47,7 @@ async function test() {
   process.env.BRANCH = 'master'
   process.env.PUSH_TAGS = 'false'
   process.env.HOSTS_MODE = 'never'
+  process.env.MERGE_BEFORE_PUSH = 'false'
   process.exitCode = 0
 
   const deps = {

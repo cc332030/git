@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // 纯本地模块化入口：所有依赖通过相对 require 从同目录树加载。
-// 跨仓库 include 时由 cnb/mirror.yml 浅克隆完整源码后执行本文件，
+// 跨仓库 include 时由 cnb/mirror.yml 浅克隆完整源码执行本文件，
 // 因此相对 require 始终落在真实本地文件上，无需 stdin/远程模块加载兼容层。
 function loadDeps() {
   const errors = require('./lib/errors')
@@ -18,6 +18,7 @@ function loadDeps() {
   const branch = require('./lib/runtime/branch')
   const owner = require('./lib/runtime/owner')
   const targets = require('./lib/runtime/targets')
+  const sync = require('./lib/runtime/sync')
   const { env, truthy } = require('./lib/runtime/context')
   return {
     MirrorError: errors.MirrorError,
@@ -34,6 +35,7 @@ function loadDeps() {
     branch,
     owner,
     targets,
+    sync,
     env,
     truthy
   }
@@ -56,6 +58,7 @@ const { resolveSource } = deps.source
 const { resolveBranch } = deps.branch
 const { currentOwnerRepository } = deps.owner
 const { resolveTargets, resolveManageTokenEnv } = deps.targets
+const { syncRemotes, mergeRemoteUpdates } = deps.sync
 
 const log = (...args) => console.log(...args)
 
@@ -108,6 +111,19 @@ async function main() {
   writeCredentials(targets, env)
 
   let failed = 0
+  if (truthy(env('MERGE_BEFORE_PUSH'), true)) {
+    const remotes = syncRemotes({ source, targets, destinationUrl })
+    log('')
+    log(`SYNC SOURCES: ${remotes.length}`)
+    const result = mergeRemoteUpdates({ remotes, branch: currentBranch, git, env, log, logError })
+    if (result.startHead !== result.finalHead) {
+      log(`MERGED: ${result.merged.length} source(s), HEAD ${result.startHead} -> ${result.finalHead}`)
+    } else {
+      log('MERGED: no new commits')
+    }
+    failed += result.failed.length
+  }
+
   // 单个目标失败不影响其它目标：每个目标独立处理，错误记日志后继续下一个。
   for (const target of targets) {
     if (!await syncTarget(target, currentBranch)) failed += 1
