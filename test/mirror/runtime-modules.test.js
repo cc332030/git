@@ -42,21 +42,26 @@ async function run() {
   assert.equal(truthy('1', false), true)
   assert.equal(truthy('yes', false), true)
 
-  // --- source: 显式 SOURCE 优先，否则回退 origin；无源报错；解析失败报错 ---
+  // --- source: 显式 SOURCE → CNB_REPO_URL_HTTPS → origin；无源报错；解析失败报错 ---
   const sourceArgs = []
   const parseGitUrl = raw => (raw.includes('bad-url') ? null : { owner: 'o', repository: 'r' })
   const sourceGit = args => { sourceArgs.push(args); return 'git@host:good/repo.git' }
-  withEnv({ SOURCE: 'https://host/good/repo.git' }, () => {
+  withEnv({ SOURCE: 'https://host/good/repo.git', CNB_REPO_URL_HTTPS: 'https://cnb.cool/cc332030/agent' }, () => {
     const parsed = resolveSource({ parseGitUrl, git: sourceGit })
     assert.deepEqual(parsed, { owner: 'o', repository: 'r' })
     assert.equal(sourceArgs.length, 0, 'explicit SOURCE should not call git')
   })
-  withEnv({ SOURCE: undefined }, () => {
+  withEnv({ SOURCE: undefined, CNB_REPO_URL_HTTPS: 'https://cnb.cool/cc332030/agent' }, () => {
+    const parsed = resolveSource({ parseGitUrl, git: sourceGit })
+    assert.deepEqual(parsed, { owner: 'o', repository: 'r' })
+    assert.equal(sourceArgs.length, 0, 'CNB_REPO_URL_HTTPS should not call git')
+  })
+  withEnv({ SOURCE: undefined, CNB_REPO_URL_HTTPS: undefined }, () => {
     const parsed = resolveSource({ parseGitUrl, git: sourceGit })
     assert.deepEqual(parsed, { owner: 'o', repository: 'r' })
     assert.deepEqual(sourceArgs, [['remote', 'get-url', 'origin']])
   })
-  withEnv({ SOURCE: '' }, () => {
+  withEnv({ SOURCE: '', CNB_REPO_URL_HTTPS: '' }, () => {
     assert.throws(
       () => resolveSource({ parseGitUrl, git: () => '' }),
       /SOURCE is empty/

@@ -95,7 +95,7 @@ token 不会写进任何 URL、命令行参数、文件或者打印出来的消�
 
 == 其它环境变量
 
-- `SOURCE`：源仓库地址，缺省取 `origin`
+- `SOURCE`：源仓库地址，缺省依次取 `CNB_REPO_URL_HTTPS`（CNB 内置当前构建仓库地址）、`origin`
 - `BRANCH`：要同步的分支，缺省依次尝试 `CNB_BRANCH`、`GITHUB_REF`（仅 `refs/heads/*` 生效）、`git branch --show-current`
 - `OWNER` / `REPOSITORY` / `OWNER_MAP`：目标侧用户名/仓库名及其映射。缺省会按 `OWNER_ENV` / `REPOSITORY_ENV` 指定的变量名读取；未指定时依次尝试 CNB (`CNB_GROUP_SLUG`/`CNB_REPO_SLUG`)、GitHub Actions (`GITHUB_REPOSITORY_OWNER`/`GITHUB_REPOSITORY`)、GitLab CI (`CI_PROJECT_NAMESPACE`/`CI_PROJECT_NAME`)、CircleCI、Bitbucket、Travis、Drone 等常见 runner 环境变量，最后回退到 `SOURCE` 里的 owner/repo。
 - `OWNER_ENV` / `REPOSITORY_ENV`：自定义 owner/repository 来源的环境变量名；例如 `OWNER_ENV=MY_ORG` 时会读取 `process.env.MY_ORG` 作为 owner。未设置时按上述默认规则推断。
