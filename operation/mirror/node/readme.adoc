@@ -55,7 +55,7 @@ node operation/mirror/node/mirror.js
 HTTPS 目标必须显式写出完整 token 环境变量名，脚本只保存变量名、不保存 token 值；token 在真正发起请求的瞬间才从环境变量读取并注入，不做默认推断；ssh 目标只依赖调用方私钥，不读取 token。
 在 CNB 流水线中，这些变量由 `imports` 从密钥仓库注入，任务脚本可直接使用；无需在命令前重复 `VAR="${VAR}"` 导出。
 
-`cnb/mirror.yml` 的默认目标已设为 github / gitee / cnb.build，分别使用 `GITHUB_TOKEN` / `GITEE_TOKEN` / `CNB_BUILD_TOKEN`；三个变量由 `imports` 从密钥仓库注入。
+`cnb/mirror.yml` 的默认目标已设为 github / gitlab / gitee，分别使用 `GITHUB_TOKEN` / `GITLAB_TOKEN` / `GITEE_TOKEN`；三个变量由 `imports` 从密钥仓库注入。
 
 [source,shell script]
 ----
@@ -97,6 +97,8 @@ owner/repository 的优先级：目标里的显式值 → 目标里的 `ownerEnv
 - 只有远端包含本地缺失提交时才执行 `git merge`；已是最新则跳过。
 - `MERGE_BEFORE_PUSH`：默认 `true`，设为 `false` 可关闭预合并，保持旧行为。
 - `MIRROR_MERGE_OPTIONS`：JSON 字符串，可选字段 `allowUnrelatedHistories`（默认 `false`）、`strategy`（默认 git 自动策略）、`message`（默认 `Merge remote changes before mirror sync`）。例如 `{"allowUnrelatedHistories":true}` 用于允许合并无共同祖先的仓库。
+- 同步日志会列出每个源的实际仓库地址（如 `github.com/cc332030/agent`），并用一行 `MERGE RESULT` 汇总合并/失败数与 HEAD 变化；单个源失败只记 ERROR 并计入失败数，其余源和后续推送照常执行，结尾汇总为 `mirror finished with N failure(s); other sources and targets were still synced`。
+- 先处理当前源：仅当当前源合并了其它源的新代码并产生合并提交时，跳过剩余源、本轮仅推送当前源（`PUSH SOURCE ONLY`），由该推送触发的新同步分发到其它目标，避免在单次同步中重复触发全量同步；否则照常推送所有目标。
 - 合并提交在 runner 工作区生成；推送成功后当前源也随之更新，失败目标的提交不会丢失。
 
 == 凭据处理（结构化、延迟注入）
@@ -117,14 +119,14 @@ token 不会写进任何 URL、命令行参数、文件或者打印出来的消�
 
 == 跨仓库引用
 
-被 `include` 的仓库无需包含 mirror JS 源码：`mirror` 阶段用 `git clone --depth 1` 浅克隆 `cc332030/git` 的 master 源码，执行其中的 `mirror.js`（见 <<运行方式>> 的两级加载）。克隆失败直接报错退出，不再回退单文件脚本；源码仓与引用分别由 `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF` 覆盖，自建/镜像地址在流水线环境变量里配置：
+被 `include` 的仓库无需包含 mirror JS 源码：`mirror` 阶段用 `git clone --depth 1` 浅克隆 `cc332030/git` 的源码，执行其中的 `mirror.js`（见 <<运行方式>> 的两级加载）。克隆失败直接报错退出，不再回退单文件脚本；源码仓与引用分别由 `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF` 覆盖，其中 `MIRROR_SOURCE_REF` 未设置时默认取当前分支 `CNB_BRANCH`，便于分支上的改动无需先合入 master 即可生效；自建/镜像地址在流水线环境变量里配置：
 
 [source,yaml]
 ----
 env:
   # 跨仓库时浅克隆的源码仓库地址（含 operation/mirror/node 目录树）
   MIRROR_SOURCE_REPO: https://example.com/cc332030/git.git
-  # 可选的分支/标签/提交引用，默认 master
+  # 可选的分支/标签/提交引用，默认取当前分支 CNB_BRANCH
   MIRROR_SOURCE_REF: master
 ----
 

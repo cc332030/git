@@ -66,7 +66,7 @@ async function syncTarget(target, branch) {
   log('')
   log(`DESTINATION: ${target.raw} (${target.scheme})`)
 
-  const label = `${target.host} ${target.owner}/${target.repository}`
+  const label = `${target.host}/${target.owner}/${target.repository}`
   try {
     if (target.scheme === 'https') {
       const manageTokenEnv = resolveManageTokenEnv(target)
@@ -111,27 +111,41 @@ async function main() {
   writeCredentials(targets, env)
 
   let failed = 0
+  const result = { merged: [], failed: [], sourceMergedOtherUpdates: false }
   if (truthy(env('MERGE_BEFORE_PUSH'), true)) {
     const remotes = syncRemotes({ source, targets, destinationUrl })
+    result.sourceOnlyRemotes = remotes.length > 1
     log('')
-    log(`SYNC SOURCES: ${remotes.length}`)
-    const result = mergeRemoteUpdates({ remotes, branch: currentBranch, git, env, log, logError })
-    if (result.startHead !== result.finalHead) {
-      log(`MERGED: ${result.merged.length} source(s), HEAD ${result.startHead} -> ${result.finalHead}`)
-    } else {
-      log('MERGED: no new commits')
+    log(`SYNC SOURCES (${remotes.length}):`)
+    for (const remote of remotes) {
+      log(`  - ${remote.label || remote.name}`)
     }
+    Object.assign(result, mergeRemoteUpdates({ remotes, branch: currentBranch, git, env, log, logError, result }))
+    const headChange = result.startHead === result.finalHead
+      ? 'no new commits'
+      : `HEAD ${result.startHead} -> ${result.finalHead}`
+    log(`MERGE RESULT: ${result.merged.length} merged, ${result.failed.length} failed, ${headChange}`)
     failed += result.failed.length
   }
 
+  // 当前源合并了其它源的更新并产生新提交时，本轮只推当前源；其推送触发的新同步会分发到其它目标。
+  const sourceUrl = destinationUrl(source)
+  const sourceOnly = result.sourceMergedOtherUpdates && result.startHead !== result.finalHead && result.sourceOnlyRemotes
+  const pushTargets = sourceOnly
+    ? [targets.find(target => destinationUrl(target) === sourceUrl)].filter(Boolean)
+    : targets
+  if (sourceOnly) {
+    log('PUSH SOURCE ONLY: current source merged other updates; push triggers next sync')
+  }
+
   // 单个目标失败不影响其它目标：每个目标独立处理，错误记日志后继续下一个。
-  for (const target of targets) {
+  for (const target of pushTargets) {
     if (!await syncTarget(target, currentBranch)) failed += 1
   }
 
   log('')
   if (failed) {
-    log(`mirror finished with ${failed} failed target(s)`)
+    log(`mirror finished with ${failed} failure(s); other sources and targets were still synced`)
     process.exitCode = 1
   } else {
     log('mirror successfully')

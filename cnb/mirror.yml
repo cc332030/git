@@ -1,7 +1,7 @@
 
 .mirror: &mirror
   - env:
-      # 默认同步到 github / gitee / cnb.build；令牌变量由 imports 注入
+      # 默认同步到 github / gitlab / gitee；令牌变量由 imports 注入
       # 元素必须是对象；可配置 tokenEnv / ownerEnv / repositoryEnv
       DESTINATIONS:
         - host: https://github.com
@@ -90,7 +90,7 @@
           tmp_dir=$(mktemp -d)
           trap 'rm -rf "$tmp_dir"' EXIT
           source_repo="${MIRROR_SOURCE_REPO:-https://cnb.cool/cc332030/git.git}"
-          source_ref="${MIRROR_SOURCE_REF:-master}"
+          source_ref="${MIRROR_SOURCE_REF:-$CNB_BRANCH}"
           echo "clone mirror source: $source_repo@$source_ref"
           git clone --quiet --depth 1 --branch "$source_ref" "$source_repo" "$tmp_dir/mirror-src" || exit 1
           mirror_entry="$tmp_dir/mirror-src/operation/mirror/node/mirror.js"
