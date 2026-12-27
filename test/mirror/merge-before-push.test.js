@@ -50,7 +50,21 @@ function withEnv(vars, fn) {
   }
 }
 
-async function scenario({ remoteUpdates = {}, fetchFail = [], mergeFail = [], extraEnv = {} } = {}) {
+function scenarioDestinations(extraEnv = {}) {
+  if (extraEnv.SOURCE?.startsWith('https://cnb.cool/')) {
+    return [
+      { host: 'https://cnb.cool/cc332030', tokenEnv: 'A_TOKEN', owner: 'cc332030', repository: 'agent' },
+      { host: 'https://github.com', tokenEnv: 'A_TOKEN' },
+      { host: 'https://gitee.com', tokenEnv: 'B_TOKEN' }
+    ]
+  }
+  return [
+    { host: 'https://github.com', tokenEnv: 'A_TOKEN' },
+    { host: 'https://gitee.com', tokenEnv: 'B_TOKEN' }
+  ]
+}
+
+async function scenario({ remoteUpdates = {}, fetchFail = [], mergeFail = [], mergeBase = 'head-base', extraEnv = {} } = {}) {
   const calls = []
   const errorLogs = []
   const consoleCapture = captureConsole()
@@ -61,16 +75,15 @@ async function scenario({ remoteUpdates = {}, fetchFail = [], mergeFail = [], ex
   Object.assign(process.env, BASE_ENV, extraEnv)
   process.exitCode = 0
 
-  const targets = [
-    { host: 'https://github.com', tokenEnv: 'A_TOKEN' },
-    { host: 'https://gitee.com', tokenEnv: 'B_TOKEN' }
-  ]
+  const targets = scenarioDestinations(extraEnv)
+  const allTargets = targets.map(t => url.parseDestination(t, { owner: 'cc332030', repository: 'agent' }))
   const remotes = syncRemotes({
     source: url.parseGitUrl(process.env.SOURCE),
-    targets: targets.map(t => ({ ...url.parseDestination(t, { owner: 'cc332030', repository: 'agent' }), owner: 'cc332030', repository: 'agent' })),
+    targets: allTargets.map(t => ({ ...t, owner: 'cc332030', repository: 'agent' })),
     destinationUrl: url.destinationUrl
   })
 
+  let head = 'head-local'
   const git = args => {
     calls.push(args)
     if (args[0] === 'config') return ''
@@ -78,6 +91,7 @@ async function scenario({ remoteUpdates = {}, fetchFail = [], mergeFail = [], ex
       const ref = args[args.length - 1]
       const remote = remotes.find(r => upstreamRef(r.url, 'main') === ref)
       if (mergeFail.includes(remote?.name)) throw new Error(`merge conflict: ${remote?.name}`)
+      if (args[1] !== '--abort') head = `merged-${remote?.name || 'unknown'}`
       return ''
     }
     if (args[0] === 'fetch') {
@@ -85,9 +99,9 @@ async function scenario({ remoteUpdates = {}, fetchFail = [], mergeFail = [], ex
       if (fetchFail.includes(remote?.name)) throw new Error(`fetch failed: ${remote?.name}`)
       return ''
     }
-    if (args[0] === 'rev-parse' && args[1] === 'HEAD') return 'head-local'
+    if (args[0] === 'rev-parse' && args[1] === 'HEAD') return head
     if (args[0] === 'rev-parse' && args[1] === '--verify') return remoteUpdates[args[2]] || ''
-    if (args[0] === 'merge-base') return 'head-base'
+    if (args[0] === 'merge-base') return mergeBase
     return ''
   }
 
@@ -124,9 +138,9 @@ async function test() {
 
   const fetches = result.calls.filter(args => args[0] === 'fetch')
   assert.equal(fetches.length, 3, 'should fetch source and every destination')
-  assert.deepEqual(fetches[0], fetchArgs('https://github.com/cc332030/agent.git', 'main'))
-  assert.deepEqual(fetches[1], fetchArgs('https://gitee.com/cc332030/agent.git', 'main'))
-  assert.deepEqual(fetches[2], fetchArgs('https://cnb.cool/cc332030/agent.git', 'main'))
+  assert.deepEqual(fetches[0], fetchArgs('https://cnb.cool/cc332030/agent.git', 'main'))
+  assert.deepEqual(fetches[1], fetchArgs('https://github.com/cc332030/agent.git', 'main'))
+  assert.deepEqual(fetches[2], fetchArgs('https://gitee.com/cc332030/agent.git', 'main'))
 
   const merges = result.calls.filter(args => (args[0] === '-c' && args[2] === 'merge') || args[0] === 'merge')
   assert.equal(merges.length, 2, 'only remotes with newer commits are merged')
@@ -136,30 +150,63 @@ async function test() {
   assert.equal(merges[1][merges[1].length - 1], upstreamRef('https://gitee.com/cc332030/agent.git', 'main'))
 
   const pushes = result.calls.filter(args => args[0] === 'push' && args.includes('HEAD:refs/heads/main'))
-  assert.equal(pushes.length, 2, 'should push to all destinations including github/gitee')
+  assert.equal(pushes.length, 2, 'should push to github/gitee when current source has no new commits')
   assert.deepEqual(pushes.map(args => args[args.length - 2]), [
     'https://github.com/cc332030/agent.git',
     'https://gitee.com/cc332030/agent.git'
   ])
   assert.equal(result.exitCode, 0)
   assert.equal(result.errorLogs.length, 0)
+  assert.ok(result.logs.includes('SYNC SOURCES (3):'))
+  assert.ok(result.logs.includes('  - cnb.cool/cc332030/agent'))
+  assert.ok(result.logs.includes('  - github.com/cc332030/agent'))
+  assert.ok(result.logs.includes('  - gitee.com/cc332030/agent'))
+  assert.ok(result.logs.includes('MERGED FROM: github.com/cc332030/agent'))
+  assert.ok(result.logs.includes('MERGED FROM: gitee.com/cc332030/agent'))
+  assert.ok(result.logs.includes('MERGE RESULT: 2 merged, 0 failed, HEAD head-local -> merged-target-1'))
 
-  // 当前源有更新时也会先合并，再推送到目标（含当前源作为目标的情况）。
-  const sourceUpdate = await scenario({
+  // 当前源作为 DESTINATION 时，先合并其它源到当前源，再只推当前源，避免重复触发全量同步。
+  const sourceFirst = await scenario({
+    extraEnv: { SOURCE: 'https://cnb.cool/cc332030/agent.git' },
     remoteUpdates: {
       [upstreamRef('https://cnb.cool/cc332030/agent.git', 'main')]: 'head-cnb',
-      [upstreamRef('https://github.com/cc332030/agent.git', 'main')]: 'head-github'
+      [upstreamRef('https://github.com/cc332030/agent.git', 'main')]: 'head-github',
+      [upstreamRef('https://gitee.com/cc332030/agent.git', 'main')]: 'head-gitee'
     }
   })
-  const sourceMerges = sourceUpdate.calls.filter(args => (args[0] === '-c' && args[2] === 'merge') || args[0] === 'merge')
-  assert.equal(sourceMerges.length, 2)
-  assert.equal(sourceMerges[0][sourceMerges[0].length - 1], upstreamRef('https://github.com/cc332030/agent.git', 'main'))
-  assert.equal(sourceMerges[1][sourceMerges[1].length - 1], upstreamRef('https://cnb.cool/cc332030/agent.git', 'main'))
+  assert.deepEqual(sourceFirst.calls.filter(args => args[0] === 'fetch').map(args => args[3]), [
+    'https://cnb.cool/cc332030/agent.git'
+  ], 'stop fetching after source merges other updates')
+  const firstMerges = sourceFirst.calls.filter(args => (args[0] === '-c' && args[2] === 'merge') || args[0] === 'merge')
+  assert.deepEqual(firstMerges.map(args => args[args.length - 1]), [
+    upstreamRef('https://cnb.cool/cc332030/agent.git', 'main')
+  ])
+  const targetPushes = sourceFirst.calls.filter(args => args[0] === 'push' && args.includes('HEAD:refs/heads/main'))
+  assert.equal(targetPushes.length, 1)
+  assert.equal(targetPushes[0][targetPushes[0].length - 2], 'https://cnb.cool/cc332030/agent.git')
+  assert.ok(sourceFirst.logs.includes('PUSH SOURCE ONLY: current source merged other updates; push triggers next sync'))
+  assert.ok(sourceFirst.logs.includes('MERGE RESULT: 1 merged, 0 failed, HEAD head-local -> merged-source'))
+
+  // 当前源仅快进（无新合并提交）时，不触发 PUSH SOURCE ONLY，仍照常处理所有目标。
+  const sourceFastForward = await scenario({
+    extraEnv: { SOURCE: 'https://cnb.cool/cc332030/agent.git' },
+    remoteUpdates: {
+      [upstreamRef('https://cnb.cool/cc332030/agent.git', 'main')]: 'head-cnb'
+    },
+    mergeBase: 'head-cnb'
+  })
+  assert.ok(sourceFastForward.logs.includes('UP TO DATE: cnb.cool/cc332030/agent'))
+  assert.ok(sourceFastForward.logs.includes('MERGE RESULT: 0 merged, 0 failed, no new commits'))
+  assert.equal(sourceFastForward.logs.filter(line => line.includes('PUSH SOURCE ONLY')).length, 0)
+  assert.equal(sourceFastForward.calls.filter(args => (args[0] === '-c' && args[2] === 'merge') || args[0] === 'merge').length, 0)
+  assert.equal(sourceFastForward.calls.filter(args => args[0] === 'push' && args.includes('HEAD:refs/heads/main')).length, 3)
 
   // fetch 失败被隔离：记错且退出码非零，但仍继续推送其它目标。
   const fetchFailed = await scenario({ fetchFail: ['target-0'] })
   assert.equal(fetchFailed.exitCode, 1)
-  assert.ok(fetchFailed.errorLogs.some(line => line.includes('merge from target-0 failed')))
+  assert.ok(fetchFailed.errorLogs.some(line => line.includes('merge from github.com/cc332030/agent failed')))
+  assert.ok(fetchFailed.logs.some(line => line.includes('MERGE RESULT: 0 merged, 1 failed')))
+  assert.ok(fetchFailed.logs.some(line => line.includes('failure(s); other sources and targets were still synced')))
   assert.equal(fetchFailed.calls.filter(args => args[0] === 'push' && args.includes('HEAD:refs/heads/main')).length, 2)
 
   // 合并冲突被隔离：先 --abort 清理工作区，不中断后续源和推送。
@@ -168,7 +215,7 @@ async function test() {
     remoteUpdates: { [upstreamRef('https://github.com/cc332030/agent.git', 'main')]: 'head-github' }
   })
   assert.equal(mergeFailed.exitCode, 1)
-  assert.ok(mergeFailed.errorLogs.some(line => line.includes('merge from target-0 failed')))
+  assert.ok(mergeFailed.errorLogs.some(line => line.includes('merge from github.com/cc332030/agent failed')))
   assert.ok(mergeFailed.calls.some(args => (args[0] === '-c' && args[3] === 'merge') || (args[0] === 'merge' && args[1] !== '--abort')))
   assert.ok(mergeFailed.calls.some(args => args.length === 2 && args[0] === 'merge' && args[1] === '--abort'))
   assert.ok(mergeFailed.calls.some(args => args[0] === 'fetch' && args[3].includes('gitee.com')))
@@ -189,6 +236,19 @@ async function test() {
     ['merge', '--no-edit', '-m', DEFAULT_MERGE_OPTIONS.message, 'refs/remotes/x/main']
   )
 
+  // 源仓库 hosted 在 gh 等其它 host 时，只要出现源合并提交就只推当前源。
+  const sourceOnOtherHost = await scenario({
+    extraEnv: { SOURCE: 'https://github.com/cc332030/agent.git' },
+    remoteUpdates: {
+      [upstreamRef('https://github.com/cc332030/agent.git', 'main')]: 'head-github',
+      [upstreamRef('https://gitee.com/cc332030/agent.git', 'main')]: 'head-gitee'
+    }
+  })
+  assert.ok(sourceOnOtherHost.logs.includes('PUSH SOURCE ONLY: current source merged other updates; push triggers next sync'))
+  assert.equal(sourceOnOtherHost.calls.filter(args => args[0] === 'push' && args.includes('HEAD:refs/heads/main')).length, 1)
+  assert.equal(sourceOnOtherHost.calls.find(args => args[0] === 'push' && args.includes('HEAD:refs/heads/main'))[3],
+    'https://github.com/cc332030/agent.git')
+
   // MERGE_BEFORE_PUSH=false 时不做 fetch/merge，保持旧行为。
   const disabled = await scenario({ extraEnv: { MERGE_BEFORE_PUSH: 'false' } })
   assert.equal(disabled.calls.filter(args => args[0] === 'fetch').length, 0)
@@ -205,9 +265,9 @@ async function test() {
     destinationUrl: url.destinationUrl
   })
   assert.deepEqual(originFallback.map(r => r.url), [
+    'git@github.com:cc332030/origin.git',
     'https://github.com/cc332030/agent.git',
-    'https://gitee.com/cc332030/agent.git',
-    'git@github.com:cc332030/origin.git'
+    'https://gitee.com/cc332030/agent.git'
   ])
 
   // remote 名称对所有 URL 都是合法 refname，且不同 URL 不会碰撞。
