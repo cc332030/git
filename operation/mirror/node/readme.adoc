@@ -20,7 +20,7 @@ node operation/mirror/node/mirror.js
 node operation/mirror/node/lib/runtime/bootstrap.js
 ----
 
-源码仓库与引用分别由 `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF` 覆盖，其中 `MIRROR_SOURCE_REF` 未设置时默认取当前分支 `CNB_BRANCH`（无则 `master`），便于分支上的改动无需先合入 master 即可生效。跨仓库 include 时，`MIRROR_BOOTSTRAP` 默认指向被 include 仓库的 `bootstrap.js` URL（`https://cnb.cool/cc332030/git/-/git/raw/master/operation/mirror/node/lib/runtime/bootstrap.js`），`mirror` 阶段从该 URL 解析出仓库并 `git clone` 到临时目录，直接使用克隆得到的完整目录树；`cnb/mirror.yml` 已移除 `check-env` 阶段与内联流程代码，校验统一由 bootstrap 完成；`bootstrap-preload.js` 仅用 Node 内置模块，避免远程单文件在顶层相对 `require` 阶段直接 `MODULE_NOT_FOUND`；引导 clone 不指定 `--branch`，始终检出远端默认分支，不受 `CNB_BRANCH` 或裸仓库默认分支影响。mirror 链路全程禁用 `curl`。
+源码仓库由 `MIRROR_SOURCE_REPO` 覆盖；源码 clone 不指定分支，始终检出远端默认分支，不受 `CNB_BRANCH` 影响，避免构建分支与源码仓分支不一致导致 clone 失败。跨仓库 include 时，`MIRROR_BOOTSTRAP` 默认指向被 include 仓库的 `bootstrap.js` URL（`https://cnb.cool/cc332030/git/-/git/raw/master/operation/mirror/node/lib/runtime/bootstrap.js`），`mirror` 阶段从该 URL 解析出仓库并 `git clone` 到临时目录，直接使用克隆得到的完整目录树；`cnb/mirror.yml` 已移除 `check-env` 阶段与内联流程代码，校验统一由 bootstrap 完成；`bootstrap-preload.js` 仅用 Node 内置模块，避免远程单文件在顶层相对 `require` 阶段直接 `MODULE_NOT_FOUND`；引导 clone 不指定 `--branch`，始终检出远端默认分支，不受 `CNB_BRANCH` 或裸仓库默认分支影响。mirror 链路全程禁用 `curl`。
 
 == 同步顺序
 
@@ -101,7 +101,7 @@ token 不会写进任何 URL、命令行参数、文件或者打印出来的消�
 - `OWNER_ENV` / `REPOSITORY_ENV`：自定义 owner/repository 来源的环境变量名；例如 `OWNER_ENV=MY_ORG` 时会读取 `process.env.MY_ORG` 作为 owner。未设置时按上述默认规则推断。
 - `MIRROR_WORKSPACE`：独立工作目录，默认 `/tmp/mirror-workspace`
 - `MIRROR_FETCH_DEPTH`：可选，设置后 fetch 其它源时使用 `--depth <N>` 并跳过 `merge-base` 判断；默认不限制深度，已是最新则跳过 merge
-- `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF`：CI 获取同步源码（以及引导补齐模块树时的仓库来源）的仓库与引用，默认 `https://cnb.cool/cc332030/git.git` 与 `CNB_BRANCH`（无则 `master`）
+- `MIRROR_SOURCE_REPO`：CI 获取同步源码（以及引导补齐模块树时）的仓库，默认 `https://cnb.cool/cc332030/git.git`；源码与引导 clone 均取远端默认分支
 - `MIRROR_BOOTSTRAP`：CI 引导脚本位置，支持本地路径或 CNB raw URL（仅用于解析仓库，不下载单文件）；`cnb/mirror.yml` 默认指向 `https://cnb.cool/cc332030/git/-/git/raw/master/operation/mirror/node/lib/runtime/bootstrap.js`，未设置时回退到 `operation/mirror/node/lib/runtime/bootstrap.js`；raw URL 由 `mirror` 阶段解析出仓库后整体 `git clone`
 - `PUSH_TAGS`：默认 `true`
 - `FORCE_PUSH_DEV`：默认 `true`；仅 `dev` 及其子分支（如 `dev/foo`）在同步时加 `--force`，主分支（`master` / `main`）及其它分支始终普通 push。设为 `false` 可关闭 dev 强推

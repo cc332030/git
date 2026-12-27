@@ -36,19 +36,21 @@ function checkEnv(envReader = process.env, log = console.log) {
   log(`token env vars are injected: ${destinations.length}`)
 }
 
-function cloneSource({ repo, ref, dir, exec = execFileSync, log = console.log, timeoutMs }) {
+function cloneSource({ repo, dir, exec = execFileSync, log = console.log, timeoutMs }) {
   fs.mkdirSync(dir, { recursive: true })
+  // 不指定 --branch，始终检出远端默认分支，避免 CNB_BRANCH 与源码仓分支不一致导致 clone 失败。
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   if (fs.existsSync(path.join(dir, '.git'))) {
-    log(`fetch mirror source: ${repo}@${ref}`)
-    exec('git', ['-C', dir, 'fetch', '--quiet', '--depth', '1', 'origin', ref], { stdio: 'inherit', timeout: timeoutMs })
-    exec('git', ['-C', dir, 'checkout', '--quiet', '--force', 'FETCH_HEAD'], { stdio: 'inherit', timeout: timeoutMs })
+    log(`fetch mirror source: ${repo}`)
+    exec('git', ['-C', dir, 'fetch', '--quiet', '--depth', '1', 'origin', 'HEAD'], { stdio: 'inherit', timeout: timeoutMs, env })
+    exec('git', ['-C', dir, 'checkout', '--quiet', '--force', 'FETCH_HEAD'], { stdio: 'inherit', timeout: timeoutMs, env })
   } else {
-    log(`clone mirror source: ${repo}@${ref}`)
-    exec('git', ['clone', '--quiet', '--depth', '1', '--branch', ref, repo, dir], { stdio: 'inherit', timeout: timeoutMs })
+    log(`clone mirror source: ${repo}`)
+    exec('git', ['clone', '--quiet', '--depth', '1', repo, dir], { stdio: 'inherit', timeout: timeoutMs, env })
   }
   const entry = path.join(dir, 'operation', 'mirror', 'node', 'mirror.js')
   if (!fs.existsSync(entry)) {
-    throw new Error(`mirror.js not found in cloned source: ${repo}@${ref}`)
+    throw new Error(`mirror.js not found in cloned source: ${repo}`)
   }
   return entry
 }
@@ -56,11 +58,10 @@ function cloneSource({ repo, ref, dir, exec = execFileSync, log = console.log, t
 function bootstrap(envReader = process.env, { exec = execFileSync, log = console.log } = {}) {
   checkEnv(envReader, log)
   const repo = envReader.MIRROR_SOURCE_REPO || 'https://cnb.cool/cc332030/git.git'
-  const ref = envReader.MIRROR_SOURCE_REF || envReader.CNB_BRANCH || 'master'
   const workspace = path.resolve(envReader.MIRROR_WORKSPACE || '/tmp/mirror-workspace')
   const srcDir = path.join(workspace, 'mirror-src')
   const timeoutMs = dataOperationTimeoutMs(name => envReader[name] || '')
-  const entry = cloneSource({ repo, ref, dir: srcDir, exec, log, timeoutMs })
+  const entry = cloneSource({ repo, dir: srcDir, exec, log, timeoutMs })
   exec(process.execPath, [entry], { stdio: 'inherit' })
 }
 
