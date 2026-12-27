@@ -6,8 +6,8 @@
 
 == 运行方式
 
-CI 不再主动 clone 代码，`cnb/mirror.yml` 的 `git.enable` 设为 `false`，`mirror` 阶段只调用一行 `node "${MIRROR_BOOTSTRAP:-operation/mirror/node/lib/runtime/bootstrap.js}"`。
-环境变量校验、源码克隆和入口执行全在 `lib/runtime/bootstrap.js`：先按 `DESTINATIONS` 解析并校验 HTTPS 目标 token 变量（含 CNB 注入的平铺格式），再从 `MIRROR_SOURCE_REPO` 克隆完整源码到 `MIRROR_WORKSPACE/mirror-src`（已存在则 fetch + checkout 更新），最后执行其中的 `mirror.js`，所有 CI 共用同一份脚本与相对 `require` 目录树。
+CI 不再主动 clone 代码，`cnb/mirror.yml` 的 `git.enable` 设为 `false`，`mirror` 阶段只按 `MIRROR_BOOTSTRAP` 获取引导脚本并执行（本地路径直接 `node`，`http(s)://` URL 同时下载 `bootstrap.js` 与零依赖前置 `bootstrap-preload.js` 到临时目录的 `operation/mirror/node/lib/runtime/` 后 `node`；前置在顶层相对 `require` 之前克隆同版本源码补齐模块树）。
+环境变量校验、源码克隆和入口执行全在 `lib/runtime/bootstrap.js`：远程单文件由 `bootstrap-preload.js` 按 `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF` 克隆同版本源码补齐相对 `require` 树后重新加载入口，随后先按 `DESTINATIONS` 解析并校验 HTTPS 目标 token 变量（含 CNB 注入的平铺格式），再从 `MIRROR_SOURCE_REPO` 克隆完整源码到 `MIRROR_WORKSPACE/mirror-src`（已存在则 fetch + checkout 更新），最后执行其中的 `mirror.js`，所有 CI 共用同一份脚本与相对 `require` 目录树。
 
 本地直接执行 `mirror.js` 不会触发 bootstrap：
 
@@ -20,7 +20,7 @@ node operation/mirror/node/mirror.js
 node operation/mirror/node/lib/runtime/bootstrap.js
 ----
 
-源码仓库与引用分别由 `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF` 覆盖，其中 `MIRROR_SOURCE_REF` 未设置时默认取当前分支 `CNB_BRANCH`（无则 `master`），便于分支上的改动无需先合入 master 即可生效。跨仓库 include 时，把 `MIRROR_BOOTSTRAP` 指向被 include 仓库中的 `bootstrap.js`；`cnb/mirror.yml` 已移除 `check-env` 阶段与内联流程代码，校验统一由 bootstrap 完成。
+源码仓库与引用分别由 `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF` 覆盖，其中 `MIRROR_SOURCE_REF` 未设置时默认取当前分支 `CNB_BRANCH`（无则 `master`），便于分支上的改动无需先合入 master 即可生效。跨仓库 include 时，`MIRROR_BOOTSTRAP` 默认指向被 include 仓库的 `bootstrap.js` URL（`https://cnb.cool/cc332030/git/-/git/raw/master/operation/mirror/node/lib/runtime/bootstrap.js`），由 `mirror` 阶段连同 `bootstrap-preload.js` 一起下载到临时目录并按原目录结构存放；`cnb/mirror.yml` 已移除 `check-env` 阶段与内联流程代码，校验统一由 bootstrap 完成；`bootstrap-preload.js` 仅用 Node 内置模块，避免远程单文件在顶层相对 `require` 阶段直接 `MODULE_NOT_FOUND`。
 
 == 同步顺序
 
@@ -101,8 +101,8 @@ token 不会写进任何 URL、命令行参数、文件或者打印出来的消�
 - `OWNER_ENV` / `REPOSITORY_ENV`：自定义 owner/repository 来源的环境变量名；例如 `OWNER_ENV=MY_ORG` 时会读取 `process.env.MY_ORG` 作为 owner。未设置时按上述默认规则推断。
 - `MIRROR_WORKSPACE`：独立工作目录，默认 `/tmp/mirror-workspace`
 - `MIRROR_FETCH_DEPTH`：可选，设置后 fetch 其它源时使用 `--depth <N>` 并跳过 `merge-base` 判断；默认不限制深度，已是最新则跳过 merge
-- `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF`：CI 克隆脚本源码的仓库与引用，默认 `https://cnb.cool/cc332030/git.git` 与 `CNB_BRANCH`（无则 `master`）
-- `MIRROR_BOOTSTRAP`：CI 引导脚本路径，默认 `operation/mirror/node/lib/runtime/bootstrap.js`
+- `MIRROR_SOURCE_REPO` / `MIRROR_SOURCE_REF`：CI 克隆脚本源码（含远程引导补齐模块树）的仓库与引用，默认 `https://cnb.cool/cc332030/git.git` 与 `CNB_BRANCH`（无则 `master`）
+- `MIRROR_BOOTSTRAP`：CI 引导脚本位置，支持本地路径或 `http(s)://` URL；`cnb/mirror.yml` 默认指向 `https://cnb.cool/cc332030/git/-/git/raw/master/operation/mirror/node/lib/runtime/bootstrap.js`，未设置时回退到 `operation/mirror/node/lib/runtime/bootstrap.js`
 - `PUSH_TAGS`：默认 `true`
 - `FORCE_PUSH_DEV`：默认 `true`；仅 `dev` 及其子分支（如 `dev/foo`）在同步时加 `--force`，主分支（`master` / `main`）及其它分支始终普通 push。设为 `false` 可关闭 dev 强推
 - `HOSTS_MODE`：`auto`（默认）/`never`；`DNS_SERVER`：默认 `1.1.1.1`
