@@ -82,7 +82,7 @@ async function test() {
       if (cmd[0] === 'rev-parse' && cmd[1] === '--verify') return 'head-remote'
       if (cmd[0] === 'fetch') return ''
       if (cmd[0] === 'merge-base') return 'base-head'
-      if (cmd[0] === 'merge' || (cmd[0] === '-c' && cmd[2] === 'merge')) {
+      if (cmd[0] === 'merge' || cmd.includes('merge')) {
         if (cmd[1] === '--abort') return ''
         const u = dirs.get(args[cIndex + 1]) || ''
         snapshotHeads[u] = 'head-merged'

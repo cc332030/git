@@ -23,12 +23,13 @@ function mergeOptions(envReader = name => process.env[name] || '') {
   }
 }
 
+const DEFAULT_MERGE_IDENTITY = { name: 'mirror', email: 'mirror@git.com' }
+
 // git -c 必须位于子命令之前；先构造配置再追加 merge 参数。
-function mergeArgs(ref, options = {}, user = null) {
-  const config = []
-  if (user && user.name && user.email) {
-    config.push('-c', `user.name=${user.name}`, '-c', `user.email=${user.email}`)
-  }
+// 合并提交必须有身份，CI 工作区往往没有全局 git config，因此始终注入 -c 覆盖。
+function mergeArgs(ref, options = {}, user = DEFAULT_MERGE_IDENTITY) {
+  const identity = user && user.name && user.email ? user : DEFAULT_MERGE_IDENTITY
+  const config = ['-c', `user.name=${identity.name}`, '-c', `user.email=${identity.email}`]
   const args = [...config, 'merge', '--no-edit']
   if (options.allowUnrelatedHistories) args.push('--allow-unrelated-histories')
   if (options.strategy) args.push('-s', options.strategy)
@@ -36,4 +37,4 @@ function mergeArgs(ref, options = {}, user = null) {
   return args
 }
 
-module.exports = { mergeOptions, mergeArgs, DEFAULT_MERGE_OPTIONS }
+module.exports = { mergeOptions, mergeArgs, DEFAULT_MERGE_OPTIONS, DEFAULT_MERGE_IDENTITY }
