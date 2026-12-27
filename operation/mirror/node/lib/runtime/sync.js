@@ -47,7 +47,8 @@ function upstreamRef(url, branch) {
 }
 
 function cloneArgs(url, dir) {
-  return ['clone', '--quiet', '--branch', 'HEAD', '--no-single-branch', url, dir]
+  // 不指定 --branch：CNB 等平台的部分仓库没有名为 HEAD 的远端分支，检出远端默认分支即可。
+  return ['clone', '--quiet', '--no-single-branch', url, dir]
 }
 
 function headArgs(args = []) {

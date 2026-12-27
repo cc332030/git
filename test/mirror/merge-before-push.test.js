@@ -330,7 +330,7 @@ async function test() {
   assert.deepEqual(noBranch.updated, ['github.com/cc332030/agent', 'gitee.com/cc332030/agent'])
   assert.equal(noBranch.calls.filter(a => a.includes('-c') && a.includes('merge')).length, 0)
 
-  assert.deepEqual(cloneArgs('https://x/y.git', '/tmp/d'), ['clone', '--quiet', '--branch', 'HEAD', '--no-single-branch', 'https://x/y.git', '/tmp/d'])
+  assert.deepEqual(cloneArgs('https://x/y.git', '/tmp/d'), ['clone', '--quiet', '--no-single-branch', 'https://x/y.git', '/tmp/d'])
   assert.deepEqual(headArgs(['-C', '/tmp/d']), ['-C', '/tmp/d', 'rev-parse', 'HEAD'])
 
   console.log('merge before push: ok')
