@@ -1,5 +1,5 @@
 // CI 入口：补齐模块树 + env 检查 + 源码克隆 + 执行 mirror.js。
-// 所有流程逻辑都在 JS 中，cnb/mirror.yml 只负责下载并调用本文件。
+// 所有流程逻辑都在 JS 中，cnb/mirror.yml 只负责 git clone 并调用本文件。
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')

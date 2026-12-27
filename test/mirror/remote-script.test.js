@@ -12,20 +12,35 @@ assert.match(mirrorYml, /git:\s*\n\s*enable:\s*false/)
 assert.match(mirrorYml, /MIRROR_WORKSPACE/)
 assert.match(mirrorYml, /MIRROR_BOOTSTRAP/)
 assert.match(mirrorYml, /MIRROR_BOOTSTRAP:\s*https:\/\/cnb\.cool\/cc332030\/git\/-\/git\/raw\/master\/operation\/mirror\/node\/lib\/runtime\/bootstrap\.js/)
-assert.match(mirrorYml, /curl -fsSL "\$bootstrap" -o "\$tmp_dir\/operation\/mirror\/node\/lib\/runtime\/bootstrap\.js"/)
-assert.match(mirrorYml, /bootstrap-preload\.js/)
+assert.doesNotMatch(mirrorYml, /curl/)
+assert.match(mirrorYml, /git clone --quiet --depth 1 "\$repo" "\$tmp_dir"/)
+assert.match(mirrorYml, /if \[ "\$repo" = "\$\{bootstrap\}\.git" \]/)
+assert.match(mirrorYml, /node "\$bootstrap"/)
 assert.equal(fs.existsSync(path.join(root, 'operation/mirror/node/lib/runtime/bootstrap-preload.js')), true)
 const preloadSource = fs.readFileSync(path.join(root, 'operation/mirror/node/lib/runtime/bootstrap-preload.js'), 'utf8')
-assert.match(preloadSource, /spawnSync\('curl'/)
-assert.match(preloadSource, /bootstrap-modules\.json/)
-assert.equal(fs.existsSync(path.join(root, 'operation/mirror/node/lib/runtime/bootstrap-modules.json')), true)
+assert.match(preloadSource, /spawnSync\('git'/)
+assert.doesNotMatch(preloadSource, /curl/)
 assert.doesNotMatch(preloadSource, /^\s*require\('\.\//m)
 assert.match(fs.readFileSync(path.join(root, 'operation/mirror/node/lib/runtime/bootstrap.js'), 'utf8'), /bootstrap-preload\.js/)
-assert.match(mirrorYml, /node "\$bootstrap"/)
 assert.doesNotMatch(mirrorYml, /if \[ -f "operation\/mirror\/node\/mirror\.js" \]/)
 assert.doesNotMatch(mirrorYml, /MIRROR_MODULE_BASE_URL/)
 assert.doesNotMatch(mirrorYml, /MIRROR_SOURCE_ARCHIVE_URL/)
-assert.doesNotMatch(mirrorYml, /git clone/)
+
+// 非 CNB raw URL 时 repo 解析失败必须报错退出，不能用原 URL + ".git" 去 clone。
+const cloneCase = (bootstrap) => spawnSync('sh', ['-c', mirrorYml.match(/script: \|\n((?:          .*\n)+)/)[1].replace(/^          /gm, '')], {
+  env: {
+    ...process.env,
+    MIRROR_BOOTSTRAP: bootstrap,
+    DESTINATIONS: '[{"host":"https://github.com","tokenEnv":"MIRROR_REMOTE_MISSING_TOKEN"}]'
+  },
+  encoding: 'utf8'
+})
+const badBootstrap = cloneCase('https://example.com/other/bootstrap.js')
+assert.notEqual(badBootstrap.status, 0)
+assert.match(badBootstrap.stderr, /MIRROR_BOOTSTRAP is not a CNB raw URL/)
+const goodBootstrap = cloneCase('https://cnb.cool/cc332030/git/-/git/raw/master/operation/mirror/node/lib/runtime/bootstrap.js')
+assert.doesNotMatch(goodBootstrap.stderr, /MIRROR_BOOTSTRAP is not a CNB raw URL|git clone failed/)
+assert.match(goodBootstrap.stderr, /missing token env vars/)
 
 // 入口必须是普通本地脚本：本地执行用 require.main 守卫，require 测试不自动运行。
 const mirrorSource = fs.readFileSync(path.join(root, 'operation/mirror/node/mirror.js'), 'utf8')
