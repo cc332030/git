@@ -4,6 +4,8 @@
       # 默认同步到 github / gitlab / gitee；令牌变量由 imports 注入
       # 元素必须是对象；可配置 tokenEnv / ownerEnv / repositoryEnv
       DESTINATIONS:
+        - host: https://cnb.cool
+          tokenEnv: CNB_COOL_TOKEN
         - host: https://github.com
           tokenEnv: GITHUB_TOKEN
         - host: https://gitlab.com/c332030
