@@ -3,7 +3,7 @@ const { run } = require('../../operation/mirror/node/mirror.js')
 const url = require('../../operation/mirror/node/lib/url')
 const pushOptions = require('../../operation/mirror/node/lib/runtime/push-options')
 const { syncRemotes, fetchArgs, upstreamRef, cloneArgs, headArgs, updateRemotes } = require('../../operation/mirror/node/lib/runtime/sync')
-const { mergeOptions, mergeArgs, DEFAULT_MERGE_OPTIONS } = require('../../operation/mirror/node/lib/runtime/merge')
+const { mergeOptions, mergeArgs, DEFAULT_MERGE_OPTIONS, DEFAULT_MERGE_IDENTITY } = require('../../operation/mirror/node/lib/runtime/merge')
 const { sanitizeRemoteName } = require('../../operation/mirror/node/lib/runtime/remote-name')
 
 const BASE_ENV = {
@@ -19,7 +19,7 @@ const BASE_ENV = {
   B_TOKEN: 'x'
 }
 
-const ENV_KEYS = /^(SOURCE|OWNER|REPOSITORY|BRANCH|PUSH_TAGS|HOSTS_MODE|MERGE_BEFORE_PUSH|MIRROR_WORKSPACE|MIRROR_MERGE_OPTIONS|A_TOKEN|B_TOKEN)$/
+const ENV_KEYS = /^(SOURCE|OWNER|REPOSITORY|BRANCH|PUSH_TAGS|HOSTS_MODE|MERGE_BEFORE_PUSH|MIRROR_WORKSPACE|MIRROR_MERGE_OPTIONS|MIRROR_MERGE_USER_NAME|MIRROR_MERGE_USER_EMAIL|GIT_COMMITTER_NAME|GIT_COMMITTER_EMAIL|A_TOKEN|B_TOKEN)$/
 
 function captureConsole() {
   const originalLog = console.log
@@ -99,8 +99,9 @@ function makeGit({ remotes, remoteHeads, cloneFail = [], fetchFail = [], mergeFa
       return ''
     }
     if (cmd === 'merge-base') return mergeBase
-    if (cmd === 'merge' || (rest[0] === '-c' && rest[2] === 'merge')) {
-      if (rest[1] === '--abort') { calls.push(['-C', dir, 'merge', '--abort']); return '' }
+    if (cmd === 'merge' || rest.includes('merge')) {
+      const mergeIndex = rest.indexOf('merge')
+      if (rest[mergeIndex + 1] === '--abort') { calls.push(['-C', dir, 'merge', '--abort']); return '' }
       const r = remoteOfRef(rest[rest.length - 1])
       if (mergeFail.includes(r?.name) || mergeFail.includes(`${remoteOfDir(dir)?.name}:${r?.name}`)) throw new Error(`merge conflict: ${r?.name}`)
       const state = dirs.get(dir)
@@ -183,10 +184,11 @@ async function test() {
   assert.deepEqual(fetches[0].slice(2), fetchArgs('https://github.com/cc332030/agent.git', 'main'))
   assert.deepEqual(fetches[1].slice(2), fetchArgs('https://gitee.com/cc332030/agent.git', 'main'))
 
-  const merges = result.calls.filter(args => args.includes('merge') && args[1] !== '--abort' && !(args[0] === '-c' && args[2] === 'merge'))
+  const merges = result.calls.filter(args => args.includes('merge') && args[1] !== '--abort' && args[3] !== '--abort')
   assert.equal(merges.length, 6, 'each source merges newer commits from the other two sources')
-  assert.equal(merges[0][2], 'merge', 'no git config user -> plain merge args')
-  assert.deepEqual(merges[0].slice(2), mergeArgs(merges[0][merges[0].length - 1], DEFAULT_MERGE_OPTIONS))
+  assert.equal(merges[0][6], 'merge', 'merge always injects identity via -c')
+  assert.deepEqual(merges[0].slice(2), mergeArgs(merges[0][merges[0].length - 1], DEFAULT_MERGE_OPTIONS, DEFAULT_MERGE_IDENTITY))
+  assert.deepEqual(merges[0].slice(2, 6), ['-c', `user.name=${DEFAULT_MERGE_IDENTITY.name}`, '-c', `user.email=${DEFAULT_MERGE_IDENTITY.email}`])
   assert.deepEqual(merges.map(args => args[args.length - 1]), [
     upstreamRef('https://github.com/cc332030/agent.git', 'main'),
     upstreamRef('https://gitee.com/cc332030/agent.git', 'main'),
@@ -226,7 +228,7 @@ async function test() {
   const mergeFailed = await scenario({ mergeFail: ['source:target-1'] })
   assert.equal(mergeFailed.exitCode, 1)
   assert.ok(mergeFailed.errorLogs.some(line => line.includes('update cnb.cool/cc332030/agent failed')))
-  assert.ok(mergeFailed.calls.some(args => args.length === 4 && args[0] === '-C' && args[2] === 'merge' && args[3] === '--abort'))
+  assert.ok(mergeFailed.calls.some(args => args[0] === '-C' && args[2] === 'merge' && args[3] === '--abort'))
   assert.equal(mergeFailed.calls.filter(args => args[0] === 'clone').length, 3)
   assert.equal(mergeFailed.calls.filter(args => args.includes('push') && args.includes('HEAD:refs/heads/main')).length, 0)
 
@@ -263,7 +265,7 @@ async function test() {
   )
   assert.deepEqual(
     mergeArgs('refs/remotes/x/main', DEFAULT_MERGE_OPTIONS),
-    ['merge', '--no-edit', '-m', DEFAULT_MERGE_OPTIONS.message, 'refs/remotes/x/main']
+    ['-c', 'user.name=mirror', '-c', 'user.email=mirror@git.com', 'merge', '--no-edit', '-m', DEFAULT_MERGE_OPTIONS.message, 'refs/remotes/x/main']
   )
 
   // SOURCE 未显式配置时回退 origin，源列表仍包含 origin 与所有目标。
@@ -289,20 +291,20 @@ async function test() {
   assert.equal(sanitizeRemoteName('git@github.com:cc332030/agent.git'), sanitizeRemoteName('git@github.com/cc332030/agent.git'))
 
   // 单元级 updateRemotes：远端无分支跳过，已是最新跳过，只有远端领先才 merge。
-  function updateScenario({ remoteHead = 'remote-head', base = 'head-base', env = {} } = {}) {
+  function updateScenario({ remoteHead = 'remote-head', base = 'head-base', env = {}, extraEnv = {}, configUser = 'Bot' } = {}) {
     const calls = []
     const git = args => {
       calls.push(args)
       const cIndex = args.indexOf('-C')
       const dir = cIndex === -1 ? '' : args[cIndex + 1]
       const rest = cIndex === -1 ? args : args.slice(0, cIndex).concat(args.slice(cIndex + 2))
-      if (rest[0] === 'config') return 'Bot'
+      if (rest[0] === 'config') return configUser
       if (rest[0] === 'rev-parse' && rest[1] === 'HEAD') return `local-head-${dir}`
       if (rest[0] === 'rev-parse' && rest[1] === '--verify') return remoteHead
       if (rest[0] === 'merge-base') return rest[2].includes('github') ? remoteHead : base
       return ''
     }
-    const result = withEnv({ MIRROR_MERGE_OPTIONS: '', ...env }, () => updateRemotes({
+    const result = withEnv({ MIRROR_MERGE_OPTIONS: '', ...extraEnv, ...env }, () => updateRemotes({
       remotes: [{ name: 'target-0', url: 'https://github.com/cc332030/agent.git', label: 'github.com/cc332030/agent' },
         { name: 'target-1', url: 'https://gitee.com/cc332030/agent.git', label: 'gitee.com/cc332030/agent' }],
       branch: 'main', git,
@@ -312,6 +314,17 @@ async function test() {
     }))
     return { ...result, calls }
   }
+
+  // 无 git config 身份时按环境变量/默认值注入，避免 CI 上 merge 报 Committer identity unknown。
+  const emptyConfig = updateScenario({ configUser: '' })
+  assert.deepEqual(emptyConfig.calls.find(a => a.includes('merge') && a[0] === '-C').slice(2, 6),
+    ['-c', `user.name=${DEFAULT_MERGE_IDENTITY.name}`, '-c', `user.email=${DEFAULT_MERGE_IDENTITY.email}`])
+  const envIdentity = updateScenario({ configUser: '', extraEnv: { MIRROR_MERGE_USER_NAME: 'Custom', MIRROR_MERGE_USER_EMAIL: 'custom@example.com' } })
+  assert.deepEqual(envIdentity.calls.find(a => a.includes('merge') && a[0] === '-C').slice(2, 6),
+    ['-c', 'user.name=Custom', '-c', 'user.email=custom@example.com'])
+  const committerEnv = updateScenario({ configUser: '', extraEnv: { GIT_COMMITTER_NAME: 'Fallback', GIT_COMMITTER_EMAIL: 'fallback@example.com' } })
+  assert.deepEqual(committerEnv.calls.find(a => a.includes('merge') && a[0] === '-C').slice(2, 6),
+    ['-c', 'user.name=Fallback', '-c', 'user.email=fallback@example.com'])
 
   const merged = updateScenario()
   assert.deepEqual(merged.updated, ['github.com/cc332030/agent', 'gitee.com/cc332030/agent'])

@@ -57,11 +57,15 @@ function headArgs(args = []) {
 
 // 按配置顺序，在独立工作区里逐个源 clone、fetch 各源并合并到该源，
 // 全部更新完成后再统一推送。单个源失败记 ERROR 并计入 failed，不中断其它源。
+function mergeIdentity(env, git) {
+  const name = git(['config', 'user.name'], { allowFailure: true }) || env('MIRROR_MERGE_USER_NAME') || env('GIT_COMMITTER_NAME') || 'mirror'
+  const email = git(['config', 'user.email'], { allowFailure: true }) || env('MIRROR_MERGE_USER_EMAIL') || env('GIT_COMMITTER_EMAIL') || 'mirror@git.com'
+  return { name, email }
+}
+
 function updateRemotes({ remotes, branch, git, env = readEnv, log = () => {}, logError = () => {}, workspace = '', repoDir, ensureWorkspace }) {
   const options = mergeOptions(env)
-  const name = git(['config', 'user.name'], { allowFailure: true })
-  const email = git(['config', 'user.email'], { allowFailure: true })
-  const user = name && email ? { name, email } : null
+  const user = mergeIdentity(env, git)
   const failed = []
   const updated = []
   const dirs = new Map()

@@ -30,6 +30,7 @@ node operation/mirror/node/lib/runtime/bootstrap.js
 - `MIRROR_FETCH_DEPTH`：设置后 fetch 使用 `--depth <N>` 浅拉取，跳过 `merge-base` 判断直接合并；默认不限制深度，已是最新则跳过 merge。
 - `MERGE_BEFORE_PUSH`：默认 `true`，设为 `false` 可关闭预合并，只 clone 与推送。
 - `MIRROR_MERGE_OPTIONS`：JSON 字符串，可选字段 `allowUnrelatedHistories`（默认 `false`）、`strategy`（默认 git 自动策略）、`message`（默认 `Merge remote changes before mirror sync`）。例如 `{"allowUnrelatedHistories":true}` 用于允许合并无共同祖先的仓库。
+- 合并提交身份按 git config `user.name` / `user.email` → `MIRROR_MERGE_USER_NAME` / `MIRROR_MERGE_USER_EMAIL` → `GIT_COMMITTER_NAME` / `GIT_COMMITTER_EMAIL` → `mirror` / `mirror@git.com` 取值，通过 `git -c` 注入每次 merge，避免 CI 工作区无全局身份导致 `Committer identity unknown`。
 - 每个源不指定 `--branch` 克隆远端默认分支（全部分支对象保留），再 fetch/合并其它源的 `BRANCH`；因此源仓默认分支与目标同步分支不同，或远端没有名为 `HEAD` 的分支时，仍能正确检出并同步目标分支。
 - 同步日志会列出每个源的实际仓库地址，用 `UPDATE RESULT` 汇总更新/失败数，再按 `PUSH TARGETS` 顺序推送；只要任一源更新失败，本轮所有源都跳过推送以避免分叉，结尾汇总为 `mirror finished with N failure(s); other sources and targets were still synced`。
 
