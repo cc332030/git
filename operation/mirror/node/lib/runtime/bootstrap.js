@@ -1,8 +1,24 @@
-// CI 入口：env 检查 + 源码克隆 + 执行 mirror.js。
-// 所有流程逻辑都在 JS 中，cnb/mirror.yml 只保留一行调用。
+// CI 入口：补齐模块树 + env 检查 + 源码克隆 + 执行 mirror.js。
+// 所有流程逻辑都在 JS 中，cnb/mirror.yml 只负责下载并调用本文件。
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
+
+// 远程单文件引导的零依赖前置阶段：在顶层相对 require 之前补齐模块树。
+if (require.main === module) {
+  const scriptPath = path.resolve(process.argv[1] || __filename)
+  const runtimeDir = path.dirname(scriptPath)
+  const preloadPath = path.join(runtimeDir, 'bootstrap-preload.js')
+  if (!fs.existsSync(path.join(runtimeDir, 'destinations.js')) && fs.existsSync(preloadPath)) {
+    const { ensureLocalModules } = require(preloadPath)
+    if (ensureLocalModules(scriptPath)) {
+      delete require.cache[__filename]
+      require(__filename)
+      return
+    }
+  }
+}
+
 const { readDestinations } = require('./destinations')
 const { parseDestination } = require('../url')
 const { dataOperationTimeoutMs } = require('./git')

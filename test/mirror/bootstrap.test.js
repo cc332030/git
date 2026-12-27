@@ -117,3 +117,22 @@ assert.equal(ranEntry[1][0], expectedEntry)
 
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log('bootstrap: ok')
+
+// bootstrap-preload：远程单文件场景在顶层相对 require 前补齐模块树。
+const { ensureLocalModules } = require('../../operation/mirror/node/lib/runtime/bootstrap-preload')
+const preloadTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-preload-test-'))
+try {
+  const scriptPath = path.join(preloadTmp, 'operation/mirror/node/lib/runtime/bootstrap.js')
+  assert.equal(ensureLocalModules(scriptPath, {
+    MIRROR_SOURCE_REPO: root,
+    MIRROR_SOURCE_REF: 'master',
+    MIRROR_WORKSPACE: preloadTmp
+  }), true)
+  const runtimeDir = path.dirname(scriptPath)
+  for (const rel of ['destinations.js', 'git.js', '../url.js', '../../../../../operation/mirror/node/mirror.js']) {
+    assert.equal(fs.existsSync(path.resolve(runtimeDir, rel)), true, `missing ${rel}`)
+  }
+  assert.equal(ensureLocalModules(scriptPath, { MIRROR_WORKSPACE: preloadTmp }), false)
+} finally {
+  fs.rmSync(preloadTmp, { recursive: true, force: true })
+}

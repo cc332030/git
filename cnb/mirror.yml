@@ -17,8 +17,8 @@
       ENSURE_REPOSITORY: 'true'
       # 不拉取当前 CI 代码，由脚本统一 clone 到独立目录处理，所有 CI 共用
       MIRROR_WORKSPACE: /tmp/mirror-workspace
-      # 跨仓库 include 时引导脚本的入口；流程逻辑全部在 JS 中
-      MIRROR_BOOTSTRAP: operation/mirror/node/lib/runtime/bootstrap.js
+      # 跨仓库 include 时引导脚本的远程 URL；流程逻辑全部在 JS 中
+      MIRROR_BOOTSTRAP: https://cnb.cool/cc332030/git/-/git/raw/master/operation/mirror/node/lib/runtime/bootstrap.js
     imports:
       # 从密钥仓库导入 DESTINATIONS 中声明的 token 变量
       - https://cnb.cool/cc332030/secrets/-/blob/main/secrets.yml
@@ -30,7 +30,19 @@
       image: docker.cnb.cool/cc332030/linux
     stages:
       - name: mirror
-        script: node "${MIRROR_BOOTSTRAP:-operation/mirror/node/lib/runtime/bootstrap.js}"
+        script: |
+          bootstrap="${MIRROR_BOOTSTRAP:-operation/mirror/node/lib/runtime/bootstrap.js}"
+          case "$bootstrap" in
+            https://*|http://*)
+              tmp_dir=$(mktemp -d)
+              trap 'rm -rf "$tmp_dir"' EXIT
+              mkdir -p "$tmp_dir/operation/mirror/node/lib/runtime"
+              curl -fsSL "$bootstrap" -o "$tmp_dir/operation/mirror/node/lib/runtime/bootstrap.js"
+              curl -fsSL "${bootstrap%/bootstrap.js}/bootstrap-preload.js" -o "$tmp_dir/operation/mirror/node/lib/runtime/bootstrap-preload.js"
+              bootstrap="$tmp_dir/operation/mirror/node/lib/runtime/bootstrap.js"
+              ;;
+          esac
+          node "$bootstrap"
 
 "(main|master|dev)":
   push:
