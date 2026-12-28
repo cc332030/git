@@ -126,7 +126,7 @@ async function main() {
   log('')
   log(`SYNC SOURCES (${remotes.length}):`)
   for (const remote of remotes) {
-    log(`  - ${remote.label || remote.name}`)
+    log(`  - ${remote.label || remote.name} [${currentBranch}]`)
   }
 
   // 只初始化一个本地仓库：每个源依次换源 fetch + 合并事件分支，形成一致的合并结果。
