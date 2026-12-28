@@ -59,6 +59,7 @@ const { writeCredentials } = deps.credentials
 const { writeHosts } = deps.hosts
 const { logError, pushOptions } = deps
 const { resolveSource } = deps.source
+const { destinationUrl: sourceUrl } = deps.urls
 const { resolveBranch } = deps.branch
 const { currentOwnerRepository } = deps.owner
 const { resolveTargets, resolveManageTokenEnv } = deps.targets
@@ -116,10 +117,11 @@ async function main() {
   writeCredentials(targets, env)
 
   let failed = 0
+  log(`SOURCE: ${sourceUrl(source)}`)
   const workspace = mirrorWorkspace()
   ensureWorkspace(workspace)
 
-  // 不再区分当前源：按 DESTINATIONS 顺序，每个源都在独立工作区更新到最新代码。
+  // 按 DESTINATIONS 顺序（先 SOURCE 去重）确定每个源的同步地址。
   const remotes = syncRemotes({ source, targets, destinationUrl })
   log('')
   log(`SYNC SOURCES (${remotes.length}):`)
@@ -127,9 +129,9 @@ async function main() {
     log(`  - ${remote.label || remote.name}`)
   }
 
-  let update = { updated: [], failed: [], snapshots: [], dirs: new Map(), initialHeads: new Map() }
+  // 只初始化一个本地仓库：每个源依次换源 fetch + 合并事件分支，形成一致的合并结果。
+  let update = { updated: [], failed: [], dir: '', head: '' }
   let updateFailed = false
-  const initialHeads = new Map()
   if (truthy(env('MERGE_BEFORE_PUSH'), true)) {
     update = updateRemotes({
       remotes,
@@ -142,46 +144,26 @@ async function main() {
       repoDir,
       ensureWorkspace
     })
-    initialHeads.clear()
-    for (const [u, h] of update.initialHeads) initialHeads.set(u, h)
     log(`UPDATE RESULT: ${update.updated.length} updated, ${update.failed.length} failed`)
     failed += update.failed.length
     updateFailed = update.failed.length > 0
   } else {
-    for (const remote of remotes) {
-      const dir = repoDir(workspace, remote.url)
-      git(cloneArgs(remote.url, dir))
-      update.dirs.set(remote.url, dir)
-      const head = git(headArgs(['-C', dir]), { allowFailure: true })
-      initialHeads.set(remote.url, head)
-      update.snapshots.push({ dir, label: remote.label || remote.name, head })
-    }
+    update.dir = repoDir(workspace)
+    git(cloneArgs(sourceUrl(source), update.dir, currentBranch))
+    update.head = git(headArgs(['-C', update.dir]), { allowFailure: true })
   }
 
-  // 全部源更新完成后，按配置顺序逐个推送（推送前后 HEAD 变化才需要推）。
+  // 全部源更新、合并完成后，再每个源依次换源推送同一个合并结果。
   log('')
   log(`PUSH TARGETS (${targets.length}):`)
-  const byUrl = new Map(update.dirs)
-  for (const target of targets) {
-    const url = destinationUrl(target)
-    const dir = byUrl.get(url)
-    const remote = remotes.find(r => r.url === url)
-    const label = remote?.label || remote?.name
-    if (!dir || updateFailed) {
-      log(`SKIP PUSH: ${target.raw} (update failed)`)
-      continue
+  if (truthy(env('MERGE_BEFORE_PUSH'), true)) {
+    for (const target of targets) {
+      if (updateFailed) {
+        log(`SKIP PUSH: ${target.raw} (update failed)`)
+        continue
+      }
+      if (!await syncTarget(target, currentBranch, update.dir)) failed += 1
     }
-    const head = git(headArgs(['-C', dir]), { allowFailure: true })
-    if (!head) {
-      log(`SKIP PUSH: ${target.raw} (unable to read HEAD)`)
-      failed += 1
-      continue
-    }
-    if (initialHeads.get(url) === head) {
-      log(`SKIP PUSH: ${target.raw} (no new commits)`)
-      continue
-    }
-    if (!await syncTarget(target, currentBranch, dir)) failed += 1
   }
 
   log('')
